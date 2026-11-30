@@ -509,7 +509,8 @@ async function parseDelivery(extractDir) {
         }
     }
 
-    const layers = [...layersByCode.values()];
+    // 레이어 이름 앞의 번호(01.도로대장총괄, 02.교량 …) 순서로 늘어놓는다 — 이 순서가 검수 결과의 모든 표·목록에 그대로 쓰인다
+    const layers = [...layersByCode.values()].sort(byLayerNumber);
 
     const krris = buildKrrisChecks(layers);
     const ignoredLayerFiles = findIgnoredLayerFiles(allFiles);
@@ -551,6 +552,17 @@ async function parseDelivery(extractDir) {
 }
 
 // 위에서 모은 점검 결과를 화면·CSV·종합판정에 쓰는 모양으로 정리한다.
+// 레이어 이름 앞의 번호("09.차도부경계" → 9). 번호가 없으면 맨 뒤. 번호가 같거나 없으면 레이어 코드순.
+function layerNumber(l) {
+    const m = /^\s*(\d+)/.exec((l && l.koreanName) || '');
+    return m ? Number(m[1]) : Infinity;
+}
+function byLayerNumber(a, b) {
+    const na = layerNumber(a); const nb = layerNumber(b);
+    if (na !== nb) return na < nb ? -1 : 1;   // Infinity 끼리는 같다고 본다
+    return String(a.code).localeCompare(String(b.code));
+}
+
 function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodingIssues, routeMismatches, ignoredLayerFiles }) {
     // ID 중복(신규 파일 안에서 같은 ID가 두 번 이상) / 신규와 삭제에 같은 ID
     const idDuplicates = [];
@@ -586,7 +598,7 @@ function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodi
         deliveryCode: m.deliveryCode, code: m.code, koreanName: m.koreanName, field: m.field, expected: m.expected, count: m.count,
         values: [...m.values.entries()].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count).slice(0, 5),
         samples: m.samples,
-    }));
+    })).sort((a, b) => String(a.deliveryCode).localeCompare(String(b.deliveryCode)) || byLayerNumber(a, b) || String(a.field).localeCompare(String(b.field)));
 
     // 구간(관리번호)별 요약
     const perRoot = new Map(); // 루트 -> Map(레이어코드 -> { newCount, deleteCount })
@@ -604,7 +616,7 @@ function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodi
     for (const [root, info] of deliveries) {
         const sec = sectionRecords.find((s) => s.deliveryRoot === root);
         const route = routeFromDeliveryCode(info.code);
-        const layerList = [...(perRoot.get(root) || new Map()).values()].sort((a, b) => a.code.localeCompare(b.code));
+        const layerList = [...(perRoot.get(root) || new Map()).values()].sort(byLayerNumber);
         const issues = rootIssues.get(root) || { nn: 0, code: 0, dup: 0, geom: 0, encoding: 0, mismatch: 0 };
         const typoFixable = ignoredLayerFiles.some((g) => g.deliveryCode === info.code && g.suggestion && g.suggestion.code === 'A0020000');
         sections.push({
@@ -624,7 +636,7 @@ function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodi
     }
     sections.sort((a, b) => a.deliveryCode.localeCompare(b.deliveryCode));
 
-    const integrity = { idDuplicates, idDuplicateTotal, idDuplicateRecords, deleteConflicts, deleteConflictTotal, geometry, encoding: encodingIssues, routeMismatch, sections };
+    const integrity = { idDuplicates, idDuplicateTotal, idDuplicateRecords, deleteConflicts, deleteConflictTotal, geometry, encoding: [...encodingIssues].sort((a, b) => String(a.deliveryCode).localeCompare(String(b.deliveryCode)) || byLayerNumber(a, b) || String(a.file).localeCompare(String(b.file))), routeMismatch, sections };
     integrity.messages = integrityMessages(integrity);
     return integrity;
 }

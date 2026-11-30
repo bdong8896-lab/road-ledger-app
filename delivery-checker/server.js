@@ -4,10 +4,48 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawn, exec } = require('child_process');
-const { inspect, defectsToCsv } = require('./checker');
+let AdmZip;
+try { AdmZip = require('adm-zip'); } catch (e) { AdmZip = require('../server/node_modules/adm-zip'); }   // 패키지에서는 프로그램/node_modules, 개발 PC에서는 server/node_modules
+const https = require('https');
+const { inspect, defectsToCsv, buildLedger } = require('./checker');
+const { buildMapData, mapFeatureInfo } = require('./mapData');
 
 const START_PORT = Number(process.env.CHECKER_PORT) || 8765;
 const indexHtml = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
+const ledgerHtml = fs.readFileSync(path.join(__dirname, 'public', 'ledger.html'));
+const mapHtml = fs.readFileSync(path.join(__dirname, 'public', 'map.html'));
+// 지도 화면의 지도 라이브러리(OpenLayers) — 패키지에는 public/vendor 에, 개발 PC에서는 화면 폴더에 있다.
+const findVendor = (name) => [path.join(__dirname, 'public', 'vendor', name), path.join(__dirname, '..', 'public', 'vendor', name)].find((p) => fs.existsSync(p));
+const olLibPath = findVendor('ol.js');
+
+// 브이월드 배경지도 키 — 패키지에는 vworld.json(만들 때 시스템 설정에서 넣음)에, 개발 PC에서는 시스템의 로컬 설정 파일에 있다.
+// 키는 화면(브라우저)으로 보내지 않고, 이 프로그램이 타일을 대신 받아 온다(등록된 Referer를 실어서).
+function readEnvFile(file) {
+    const out = {};
+    try {
+        for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+            const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
+            if (m) out[m[1]] = m[2];
+        }
+    } catch (e) { /* 파일 없음 */ }
+    return out;
+}
+function loadVworld() {
+    let apiKey = process.env.VWORLD_API_KEY || ''; let referer = process.env.VWORLD_REFERER || '';
+    if (!apiKey) {
+        try { const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'vworld.json'), 'utf8')); apiKey = j.apiKey || ''; referer = referer || j.referer || ''; } catch (e) { /* 없음 */ }
+    }
+    if (!apiKey) {
+        const env = readEnvFile(path.join(__dirname, '..', 'local-portable', 'defaults.local.env'));
+        apiKey = env.VWORLD_API_KEY || ''; referer = referer || env.VWORLD_REFERER || '';
+    }
+    return { apiKey, referer: referer || 'http://localhost/' };
+}
+const vworld = loadVworld();
+const TILE_EXT = { Base: 'png', Satellite: 'jpeg', Hybrid: 'png' };
+const TILE_PATH_RE = /^\/api\/vworld-tile\/(Base|Satellite|Hybrid)\/(\d{1,2})\/(\d{1,8})\/(\d{1,8})$/;
+// 조서 화면이 엑셀을 표로 풀어 보여 주는 라이브러리(SheetJS) — 패키지에는 public/vendor 에, 개발 PC에서는 화면 폴더에 있다.
+const xlsxLibPath = [path.join(__dirname, 'public', 'vendor', 'xlsx.full.min.js'), path.join(__dirname, '..', 'public', 'vendor', 'xlsx.full.min.js')].find((p) => fs.existsSync(p));
 let last = null; // 마지막 검수 결과(CSV 다운로드용)
 let busy = false;
 
@@ -99,9 +137,83 @@ const server = http.createServer(async (req, res) => {
             try {
                 const result = await inspect(String(p).trim().replace(/^"|"$/g, ''));
                 last = result;
-                const { _allDefects, ...forScreen } = result;
+                const { _allDefects, _parsed, ...forScreen } = result;
                 return sendJson(res, 200, forScreen);
             } finally { busy = false; }
+        }
+        // ---- 도로대장 조서(검수한 납품 파일의 데이터로 만든 국토부 표준서식 엑셀) ----
+        if (req.method === 'GET' && url.pathname === '/ledger.html') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end(ledgerHtml);
+        }
+        if (req.method === 'GET' && url.pathname === '/vendor/xlsx.full.min.js') {
+            if (!xlsxLibPath) { res.writeHead(404); return res.end('xlsx 라이브러리를 찾을 수 없습니다.'); }
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8' });
+            return res.end(fs.readFileSync(xlsxLibPath));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/ledger.xlsx') {
+            if (!last) return sendJson(res, 404, { error: '검수 결과가 없습니다. 먼저 검수를 실행하세요.' });
+            const index = Number(url.searchParams.get('index'));
+            if (!Number.isInteger(index) || !last.ledger[index]) return sendJson(res, 404, { error: '해당 구간을 찾을 수 없습니다.' });
+            const { buffer, fileName } = await buildLedger(last, index);
+            const headers = { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Length': buffer.length };
+            if (url.searchParams.get('download')) headers['Content-Disposition'] = `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`;
+            res.writeHead(200, headers);
+            return res.end(buffer);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/ledger-all.zip') {
+            if (!last) return sendJson(res, 404, { error: '검수 결과가 없습니다. 먼저 검수를 실행하세요.' });
+            const zip = new AdmZip();
+            const used = new Set();
+            for (let i = 0; i < last.ledger.length; i++) {
+                const { buffer, fileName } = await buildLedger(last, i);
+                let name = fileName;
+                if (used.has(name)) name = name.replace(/\.xlsx$/, `_${i + 1}.xlsx`);   // 같은 노선·구간 이름이 겹치면 번호를 붙인다
+                used.add(name);
+                zip.addFile(name, buffer);
+            }
+            const code = (last.deliveryCodes || []).slice(0, 3).join('_') || 'delivery';
+            const name = `도로대장조서_검수용_${code}_${new Date().toISOString().slice(0, 10)}.zip`;
+            const buf = zip.toBuffer();
+            res.writeHead(200, { 'Content-Type': 'application/zip', 'Content-Length': buf.length, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+            return res.end(buf);
+        }
+        // ---- 도형 지도(납품 파일의 SHP 도형을 브이월드 배경지도 위에 보여 준다) ----
+        if (req.method === 'GET' && url.pathname === '/map.html') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end(mapHtml);
+        }
+        if (req.method === 'GET' && url.pathname === '/vendor/ol.js') {
+            if (!olLibPath) { res.writeHead(404); return res.end('지도 라이브러리를 찾을 수 없습니다.'); }
+            res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'max-age=86400' });
+            return res.end(fs.readFileSync(olLibPath));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/map-data') {
+            if (!last) return sendJson(res, 404, { error: '검수 결과가 없습니다. 먼저 검수를 실행하세요.' });
+            const data = buildMapData(last._parsed, Number(url.searchParams.get('index')));
+            if (!data) return sendJson(res, 404, { error: '해당 구간을 찾을 수 없습니다.' });
+            data.basemap = !!vworld.apiKey;   // 배경지도(브이월드) 사용 가능 여부 — 키 자체는 화면으로 보내지 않는다
+            return sendJson(res, 200, data);
+        }
+        if (req.method === 'GET' && url.pathname === '/api/map-feature') {
+            if (!last) return sendJson(res, 404, { error: '검수 결과가 없습니다.' });
+            const info = mapFeatureInfo(last._parsed, Number(url.searchParams.get('index')), String(url.searchParams.get('layer') || ''), Number(url.searchParams.get('i')));
+            return info ? sendJson(res, 200, info) : sendJson(res, 404, { error: '도형을 찾을 수 없습니다.' });
+        }
+        const tileMatch = req.method === 'GET' && TILE_PATH_RE.exec(url.pathname);
+        if (tileMatch) {
+            if (!vworld.apiKey) { res.writeHead(404); return res.end('브이월드 키가 설정되어 있지 않습니다.'); }
+            const [, type, z, y, x] = tileMatch;
+            const target = `https://api.vworld.kr/req/wmts/1.0.0/${vworld.apiKey}/${type}/${z}/${y}/${x}.${TILE_EXT[type]}`;
+            const request = https.get(target, { headers: { Referer: vworld.referer }, timeout: 20000 }, (up) => {
+                const headers = { 'Content-Type': up.headers['content-type'] || 'application/octet-stream' };
+                for (const h of ['cache-control', 'expires', 'etag', 'last-modified', 'content-length']) if (up.headers[h]) headers[h] = up.headers[h];
+                res.writeHead(up.statusCode, headers);
+                up.pipe(res);
+            });
+            request.on('timeout', () => request.destroy(new Error('VWorld timeout')));
+            request.on('error', () => { if (res.headersSent) return res.destroy(); res.writeHead(502); res.end('배경지도를 받지 못했습니다.'); });
+            return;
         }
         if (req.method === 'GET' && url.pathname === '/api/defects.csv') {
             if (!last) { res.writeHead(404); return res.end('검수 결과가 없습니다.'); }

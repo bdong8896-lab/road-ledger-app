@@ -1,15 +1,18 @@
 // 검수 프로그램을 "설치 없이 폴더째 복사해서 쓰는" 형태로 묶는다.
 //   node delivery-checker/build-portable.js            → delivery-checker/dist/검수프로그램/ 폴더
 //   node delivery-checker/build-portable.js --zip      → 위 폴더 + delivery-checker/dist/도로대장_납품검수프로그램.zip
-// 이 PC에 설치된 node.exe를 폴더 안(runtime)에 같이 넣으므로, 받는 PC에는 Node.js를 설치할 필요가 없다.
+// 폴더 구성:  도로대장_납품검수.exe(더블클릭으로 실행 — 제어판 창) · 사용방법.txt · 프로그램 폴더(서버 코드, node, 모듈)
+// 이 PC에 설치된 node.exe를 폴더 안(프로그램/runtime)에 같이 넣으므로, 받는 PC에는 Node.js를 설치할 필요가 없다.
+// exe 는 .NET Framework 4 의 csc.exe 로 컴파일한다(launcher/Checker.cs).
 // DB 스키마(server/db/gov_facility_schema.sql)가 바뀌었으면 먼저 build-schema-snapshot.js를 다시 실행할 것.
 const fs = require('fs');
 const path = require('path');
 const AdmZip = require('../server/node_modules/adm-zip');
 
 const repo = path.join(__dirname, '..');
-const outRoot = path.join(__dirname, 'dist');
+const outRoot = process.env.CHECKER_DIST ? path.resolve(process.env.CHECKER_DIST) : path.join(__dirname, 'dist');   // 기본 dist. 그 안의 프로그램이 실행 중이면(폴더를 지울 수 없다) CHECKER_DIST 로 다른 곳에 만든다
 const outDir = path.join(outRoot, '검수프로그램');
+const appDir = path.join(outDir, '프로그램');   // 서버 코드·node·모듈은 이 안에 모아 두어 첫 화면이 단순하게 보이게 한다
 
 // 검수에 실제로 쓰는 서버 코드(server/lib)와 그 DB 파일 — 서버와 같은 코드를 그대로 복사한다.
 const LIB_FILES = [
@@ -18,8 +21,11 @@ const LIB_FILES = [
     'govCodebook.js', 'codeAliases.js', // V-1 코드표 대조
     'govLayerGeom.js', // 도형 종류(점/선/면) 점검
     'govColumnCodes.js', // V-1 레이어·칸별 코드 목록
+    // 도로대장 조서(검수한 납품 파일로 만드는 국토부 표준서식 엑셀) — 서버 조서와 같은 서식 코드
+    'ledgerFromDelivery.js', 'officialLedgerBuild.js', 'officialLedgerForm.js', 'officialLedgerFacilitySheets.js',
+    'officialLedgerFacilitySheets2.js', 'officialLedgerBridgeTunnel.js', 'roadRank.js',
 ];
-const MODULES = ['iconv-lite', 'proj4', 'adm-zip'];
+const MODULES = ['iconv-lite', 'proj4', 'adm-zip', 'exceljs'];
 
 function copy(src, dest) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -27,29 +33,80 @@ function copy(src, dest) {
 }
 
 // 패키지와 그 의존 패키지를 server/node_modules에서 재귀로 모은다.
-function collectModules(names, seen = new Set()) {
-    for (const name of names) {
-        if (seen.has(name)) continue;
-        const dir = path.join(repo, 'server', 'node_modules', name);
-        if (!fs.existsSync(dir)) throw new Error('모듈을 찾을 수 없습니다: ' + name + ' (server에서 npm install 필요)');
-        seen.add(name);
-        const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
-        collectModules(Object.keys(pkg.dependencies || {}), seen);
+// Node 가 모듈을 찾는 순서(자기 node_modules → 위쪽 폴더의 node_modules)를 그대로 따라 의존 관계를 따라간다 —
+// 패키지 안에 따로 들어 있는 하위 모듈(예: exceljs/node_modules/archiver)이 필요로 하는 상위 모듈까지 빠짐없이 모으기 위해서다.
+// 반환: 복사할 최상위 패키지 이름 집합(하위 모듈은 부모 폴더째 복사된다).
+const topModules = path.join(repo, 'server', 'node_modules');
+function resolveDep(fromDir, dep) {
+    for (let dir = fromDir; ; dir = path.dirname(dir)) {
+        const cand = path.join(dir, 'node_modules', dep);
+        if (fs.existsSync(path.join(cand, 'package.json'))) return cand;
+        if (path.resolve(dir) === path.resolve(repo, 'server') || path.dirname(dir) === dir) return null;
     }
-    return seen;
+}
+function collectModules(names) {
+    const seen = new Set();   // 방문한 패키지 폴더
+    const top = new Set();
+    const visit = (dir) => {
+        if (seen.has(dir)) return;
+        seen.add(dir);
+        const rel = path.relative(topModules, dir);
+        if (!rel.startsWith('..')) top.add(rel.split(path.sep)[0].startsWith('@') ? rel.split(path.sep).slice(0, 2).join('/') : rel.split(path.sep)[0]);
+        const pkg = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
+        for (const dep of Object.keys(pkg.dependencies || {})) {
+            const found = resolveDep(dir, dep);
+            if (!found) throw new Error('모듈을 찾을 수 없습니다: ' + dep + ' (' + path.basename(dir) + '이(가) 필요로 함 — server에서 npm install 필요)');
+            visit(found);
+        }
+    };
+    for (const name of names) {
+        const dir = path.join(topModules, name);
+        if (!fs.existsSync(dir)) throw new Error('모듈을 찾을 수 없습니다: ' + name + ' (server에서 npm install 필요)');
+        visit(dir);
+    }
+    return top;
 }
 
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-for (const f of ['server.js', 'checker.js', 'schema-snapshot.json']) copy(path.join(__dirname, f), path.join(outDir, 'delivery-checker', f));
-copy(path.join(__dirname, 'public'), path.join(outDir, 'delivery-checker', 'public'));
-for (const f of LIB_FILES) copy(path.join(repo, 'server', 'lib', f), path.join(outDir, 'server', 'lib', f));
-copy(path.join(repo, 'server', 'db', 'gov_facility_schema.sql'), path.join(outDir, 'server', 'db', 'gov_facility_schema.sql'));
-for (const m of collectModules(MODULES)) copy(path.join(repo, 'server', 'node_modules', m), path.join(outDir, 'node_modules', m));
-copy(process.execPath, path.join(outDir, 'runtime', 'node.exe'));
-copy(path.join(__dirname, '검수프로그램.bat'), path.join(outDir, '검수프로그램.bat'));
+for (const f of ['server.js', 'checker.js', 'mapData.js', 'schema-snapshot.json']) copy(path.join(__dirname, f), path.join(appDir, 'delivery-checker', f));
+copy(path.join(__dirname, 'public'), path.join(appDir, 'delivery-checker', 'public'));
+copy(path.join(repo, 'public', 'vendor', 'xlsx.full.min.js'), path.join(appDir, 'delivery-checker', 'public', 'vendor', 'xlsx.full.min.js')); // 조서 화면의 엑셀 해석 라이브러리
+copy(path.join(repo, 'public', 'data', 'managing_agencies.json'), path.join(appDir, 'delivery-checker', 'data', 'managing_agencies.json')); // 조서의 관리기관 이름
+copy(path.join(repo, 'public', 'vendor', 'ol.js'), path.join(appDir, 'delivery-checker', 'public', 'vendor', 'ol.js')); // 지도 화면의 지도 라이브러리(OpenLayers)
+// 브이월드 배경지도 키 — 시스템의 로컬 설정(local-portable/defaults.local.env, git 에 올라가지 않음)에서 읽어 패키지에 넣는다(내부 직원용).
+// 키가 없으면 vworld.json 을 만들지 않고, 지도 화면은 배경지도 버튼을 끈 채(도형만)로 열린다.
+{
+    const envFile = path.join(repo, 'local-portable', 'defaults.local.env');
+    const env = {};
+    if (fs.existsSync(envFile)) for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) { const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/); if (m) env[m[1]] = m[2]; }
+    if (env.VWORLD_API_KEY) {
+        fs.writeFileSync(path.join(appDir, 'delivery-checker', 'vworld.json'), JSON.stringify({ apiKey: env.VWORLD_API_KEY, referer: env.VWORLD_REFERER || 'http://localhost/' }));
+        console.log('브이월드 배경지도 키 포함(local-portable/defaults.local.env)');
+    } else console.log('브이월드 키가 없어 배경지도 없이 만듭니다(local-portable/defaults.local.env 의 VWORLD_API_KEY).');
+}
+for (const f of LIB_FILES) copy(path.join(repo, 'server', 'lib', f), path.join(appDir, 'server', 'lib', f));
+copy(path.join(repo, 'server', 'db', 'gov_facility_schema.sql'), path.join(appDir, 'server', 'db', 'gov_facility_schema.sql'));
+for (const m of collectModules(MODULES)) copy(path.join(repo, 'server', 'node_modules', m), path.join(appDir, 'node_modules', m));
+copy(process.execPath, path.join(appDir, 'runtime', 'node.exe'));
+// 문제가 생겼을 때만 쓰는 콘솔 실행(오류 메시지를 직접 볼 수 있다) — 평소에는 exe 를 쓴다
+copy(path.join(__dirname, '검수프로그램.bat'), path.join(appDir, '콘솔로_실행(문제해결용).bat'));
 copy(path.join(__dirname, '사용방법.txt'), path.join(outDir, '사용방법.txt'));
+
+// 실행 파일(제어판 창) — csc.exe(.NET Framework 4)로 컴파일한다. 아이콘과 머리글 로고를 담는다.
+const exeName = '도로대장_납품검수.exe';
+const winDir = process.env.windir || 'C:/Windows';
+const csc = [path.join(winDir, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
+    path.join(winDir, 'Microsoft.NET', 'Framework', 'v4.0.30319', 'csc.exe')].find((f) => fs.existsSync(f));
+if (!csc) throw new Error('csc.exe(.NET Framework 4)를 찾을 수 없어 실행 파일을 만들 수 없습니다.');
+const exeOut = path.join(outDir, exeName);
+const cscArgs = ['/nologo', '/target:winexe', '/out:' + exeOut, '/win32icon:' + path.join(__dirname, 'assets', 'checker.ico'),
+    '/codepage:65001', '/optimize+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.dll',
+    '/resource:' + path.join(__dirname, 'assets', 'checker-256.png') + ',logo.png', path.join(__dirname, 'launcher', 'Checker.cs')];
+const r = require('child_process').spawnSync(csc, cscArgs, { encoding: 'utf8' });
+if (r.status !== 0 || !fs.existsSync(exeOut)) throw new Error('실행 파일 컴파일 실패: ' + (r.stdout || '') + (r.stderr || ''));
+console.log('실행 파일 생성:', exeName, `(${Math.round(fs.statSync(exeOut).size / 1024)} KB)`);
 console.log('폴더 생성:', outDir);
 
 if (process.argv.includes('--zip')) {

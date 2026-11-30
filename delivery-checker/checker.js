@@ -11,7 +11,30 @@ const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles, checkF
 const { detectRankNameHints } = require('../server/lib/bulkImportRank');
 const { parseDrawingFilename } = require('../server/lib/routeFileNaming');
 const { openZip } = require('../server/lib/zipOpen');
+const { listLedgerSections, buildLedgerWorkbook } = require('../server/lib/ledgerFromDelivery');
 const snapshot = require('./schema-snapshot.json');
+
+// 관리기관(MCO) 코드 → 이름(조서의 관리기관 칸). 패키지에는 data 폴더에, 개발 PC에서는 화면 폴더(public/data)에 있다.
+let mcoList = null;
+function mcoNameOf(code) {
+    if (!mcoList) {
+        mcoList = [];
+        for (const p of [path.join(__dirname, 'data', 'managing_agencies.json'), path.join(__dirname, '..', 'public', 'data', 'managing_agencies.json')]) {
+            try { mcoList = JSON.parse(fs.readFileSync(p, 'utf8')); break; } catch (e) { /* 다음 후보 */ }
+        }
+    }
+    const found = mcoList.find((a) => a.code === code);
+    return found ? found.name : null;
+}
+
+// 검수한 납품 파일의 도로대장 조서(엑셀). result = inspect() 결과, index = result.ledger 목록의 순번.
+// 서버의 조서와 같은 서식 코드를 쓰며, 이번 납품 파일에 든 데이터만으로 만든다.
+async function buildLedger(result, index) {
+    const wb = buildLedgerWorkbook(result._parsed, index, mcoNameOf);
+    if (!wb) return null;
+    const buffer = Buffer.from(await wb.xlsx.writeBuffer());
+    return { buffer, fileName: result.ledger[index].fileName };
+}
 
 setTableColumnProvider(async (table) => {
     const t = snapshot.tables[table];
@@ -159,6 +182,7 @@ async function inspect(inputPath, onStep = () => {}) {
             unknownLayerCodes: parsed.unknownLayerCodes,
             ignoredLayerFiles: parsed.ignoredLayerFiles,
             integrity: publicIntegrity(parsed.integrity),
+            ledger: listLedgerSections(parsed),   // 조서를 볼 수 있는 구간 목록(조서 자체는 요청할 때 만든다)
             fileCheck,
             totalNew: layers.reduce((s, l) => s + l.newCount, 0),
             totalDelete: layers.reduce((s, l) => s + l.deleteCount, 0),
@@ -171,12 +195,13 @@ async function inspect(inputPath, onStep = () => {}) {
             attachments: { total: attFiles.length, matched: attMatched, unmatchedTotal: attUnmatched.length, unmatched: attUnmatched.slice(0, LIST_LIMIT) },
             drawings: { etc: etcDrawings.length, etcNames: etcDrawings.slice(0, LIST_LIMIT), loose: looseDrawings.slice(0, LIST_LIMIT), looseTotal: looseDrawings.length },
             rankHints,
-            // CSV용 전체 목록(화면 JSON에는 싣지 않는다)
+            // CSV용 전체 목록·조서용 원본 레코드(화면 JSON에는 싣지 않는다)
             _allDefects: defects,
+            _parsed: parsed,
         };
     } finally {
         if (cleanupDir) fs.rmSync(cleanupDir, { recursive: true, force: true });
     }
 }
 
-module.exports = { inspect, defectsToCsv };
+module.exports = { inspect, defectsToCsv, buildLedger };

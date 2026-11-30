@@ -36,3 +36,6 @@ local-portable/defaults.local.env
 /server.err.log
 server/server.out.log
 server/server.err.log
+
+# 검수 프로그램: 브이월드 키가 든 설정(개발 PC 테스트용)
+delivery-checker/vworld.json

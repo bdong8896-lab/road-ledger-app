@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>납품 도형 지도 (검수용)</title>
+<style>
+:root { --bg: #e9edf3; --bar: #1c2a44; --panel: #fff; --line: #cfd7e3; --text: #1b2430; --muted: #6b778c; --accent: #2c6db5; --on: #2c6db5; --on-text: #fff; --off: #eef2f8; --bad: #d92d20; --bad-bg: #fde8e6; --warn-bg: #fff4d6; --warn-text: #7a5600; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151a22; --bar: #0f1420; --panel: #1d2430; --line: #364158; --text: #dfe6f1; --muted: #93a0b8; --off: #2a3448; --bad: #ff6b5e; --bad-bg: #3d1f1d; --warn-bg: #3a2f10; --warn-text: #f0cf75; } }
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; background: var(--bg); color: var(--text); display: flex; flex-direction: column; }
+#bar { background: var(--bar); color: #fff; padding: 8px 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+#title { font-weight: 700; font-size: .95rem; }
+#title small { color: #9fb2d3; font-weight: 400; margin-left: 8px; }
+#base { display: flex; align-items: center; gap: 8px; margin-left: auto; font-size: .8rem; }
+.seg { display: inline-flex; border-radius: 5px; overflow: hidden; border: 1px solid #4a5b7d; }
+.seg button { border: none; background: transparent; color: #c7d3e8; font: inherit; font-size: .8rem; padding: 6px 14px; cursor: pointer; }
+.seg button.on { background: var(--on); color: var(--on-text); font-weight: 700; }
+.seg button:disabled { opacity: .45; cursor: default; }
+#base label { color: #c7d3e8; display: inline-flex; align-items: center; gap: 4px; }
+#alert { display: none; padding: 7px 14px; background: var(--warn-bg); color: var(--warn-text); font-size: .82rem; }
+#main { flex: 1; display: flex; min-height: 0; }
+#side { width: 290px; flex: none; background: var(--panel); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+#sidehead { padding: 10px 12px; border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; align-items: center; font-size: .82rem; }
+#sidehead button { border: 1px solid var(--line); background: var(--off); color: var(--text); border-radius: 4px; padding: 3px 8px; font: inherit; font-size: .75rem; cursor: pointer; margin-left: 4px; }
+#errnav { padding: 9px 12px; border-bottom: 1px solid var(--line); font-size: .8rem; }
+#errnav .row { display: flex; align-items: center; gap: 4px; margin-top: 6px; }
+#errnav button { border: 1px solid var(--line); background: var(--off); color: var(--text); border-radius: 4px; padding: 4px 9px; font: inherit; font-size: .76rem; cursor: pointer; }
+#errnav button:hover:not(:disabled) { border-color: var(--bad); }
+#errnav button:disabled { opacity: .45; cursor: default; }
+#errnav .pos { flex: 1; text-align: center; font-variant-numeric: tabular-nums; color: var(--muted); }
+#errnav .none { color: var(--muted); }
+#layers { overflow-y: auto; flex: 1; padding: 4px 0; }
+.lyr { display: flex; gap: 8px; align-items: flex-start; padding: 7px 12px; font-size: .82rem; cursor: pointer; }
+.lyr:hover { background: var(--off); }
+.lyr input { margin-top: 2px; }
+.sw { width: 12px; height: 12px; border-radius: 3px; flex: none; margin-top: 3px; border: 1px solid rgba(0,0,0,.25); }
+.lyr .nm { font-weight: 600; }
+.lyr .meta { color: var(--muted); font-size: .74rem; margin-top: 1px; }
+.tag { display: inline-block; border-radius: 9px; padding: 0 7px; font-size: .72rem; font-weight: 700; margin-right: 4px; }
+.tag.bad { background: var(--bad-bg); color: var(--bad); }
+.tag.warn { background: var(--warn-bg); color: var(--warn-text); }
+#legend { border-top: 1px solid var(--line); padding: 9px 12px; font-size: .76rem; color: var(--muted); line-height: 1.6; }
+#legend i { display: inline-block; width: 14px; height: 0; border-top: 3px solid var(--bad); vertical-align: middle; margin-right: 6px; }
+#mapwrap { flex: 1; position: relative; min-width: 0; }
+#map { position: absolute; inset: 0; background: #dfe5ec; }
+#msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; color: var(--muted); z-index: 5; background: var(--bg); padding: 24px; text-align: center; }
+#zoom { position: absolute; left: 10px; top: 10px; z-index: 3; display: flex; flex-direction: column; gap: 4px; }
+#zoom button { width: 32px; height: 32px; border: 1px solid var(--line); background: var(--panel); color: var(--text); border-radius: 4px; font-size: 1.1rem; cursor: pointer; }
+#info { position: absolute; right: 10px; top: 10px; z-index: 3; width: 320px; max-height: calc(100% - 50px); overflow: auto; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; box-shadow: 0 3px 14px rgba(0,0,0,.25); display: none; font-size: .8rem; }
+#info h3 { margin: 0; padding: 10px 12px 4px; font-size: .88rem; }
+#info .id { padding: 0 12px 6px; color: var(--muted); font-family: Consolas, monospace; word-break: break-all; }
+#info .flags { padding: 0 12px 6px; }
+#info table { width: 100%; border-collapse: collapse; }
+#info td { padding: 3px 12px; border-top: 1px solid var(--line); vertical-align: top; word-break: break-all; }
+#info td:first-child { color: var(--muted); width: 42%; }
+#info .x { position: absolute; right: 6px; top: 6px; border: none; background: transparent; color: var(--muted); font-size: 1.1rem; cursor: pointer; }
+#credit { position: absolute; right: 6px; bottom: 4px; z-index: 2; font-size: .7rem; color: #333; background: rgba(255,255,255,.75); padding: 1px 6px; border-radius: 3px; display: none; }
+@media (max-width: 760px) { #side { width: 200px; } #info { width: 240px; } }
+</style>
+</head>
+<body>
+<div id="bar">
+    <div id="title">납품 도형 지도</div>
+    <div id="base">
+        <span>배경지도</span>
+        <span class="seg" id="seg"><button data-m="off" class="on">끔</button><button data-m="base">일반</button><button data-m="sat">위성</button></span>
+        <label id="lblWrap" style="display:none"><input type="checkbox" id="chkLabel" checked>지명 표시</label>
+    </div>
+</div>
+<div id="alert"></div>
+<div id="main">
+    <div id="side">
+        <div id="sidehead"><b>레이어</b><span><button id="allOn">모두 켜기</button><button id="allOff">모두 끄기</button></span></div>
+        <div id="errnav">
+            <div id="errtitle"></div>
+            <div class="row"><button id="errPrev" title="이전 지적 도형">◀</button><span class="pos" id="errPos">-</span><button id="errNext" title="다음 지적 도형">▶</button></div>
+            <div class="row"><button id="errAll">지적 도형 전체 보기</button><button id="fitAllBtn">납품 전체 보기</button></div>
+        </div>
+        <div id="layers"></div>
+        <div id="legend"><i></i>검수에서 지적된 도형(빨강)<br>도형을 누르면 속성이 나옵니다. 이번 납품 파일의 도형만 보여 줍니다.</div>
+    </div>
+    <div id="mapwrap">
+        <div id="map"></div>
+        <div id="msg">도형을 불러오는 중입니다…</div>
+        <div id="zoom"><button id="zin" title="확대">+</button><button id="zout" title="축소">−</button></div>
+        <div id="info"></div>
+        <div id="credit">ⓒ 브이월드</div>
+    </div>
+</div>
+<script src="/vendor/ol.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const params = new URLSearchParams(location.search);
+const index = Number(params.get('index') || 0);
+const label = params.get('label') || '';
+const fmt = (n) => Number(n).toLocaleString('ko-KR');
+const store = { get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 저장 안 됨 — 무시 */ } } };
+
+let map, data, vlayers = new Map(), highlight, blinkLayer;
+let baseLayer, satLayer, hybridLayer, tileOk = 0, tileErr = 0, basemapNote = false;
+
+function colorOf(code) {
+    let h = 0; for (const ch of code) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return `hsl(${40 + (h % 280)}, 70%, 42%)`;   // 빨간 계열은 "지적 도형" 색이라 피한다
+}
+const BAD = '#d92d20';
+const styleCache = new Map();
+function styleFor(layer, flagged) {
+    const key = layer.code + (flagged ? '!' : '');
+    if (styleCache.has(key)) return styleCache.get(key);
+    const c = flagged ? BAD : colorOf(layer.code);
+    const fill = new ol.style.Fill({ color: flagged ? 'rgba(217,45,32,.28)' : c.replace('hsl(', 'hsla(').replace(')', ',.22)') });
+    const stroke = new ol.style.Stroke({ color: c, width: flagged ? 3.5 : 2 });
+    const s = new ol.style.Style({
+        fill, stroke,
+        image: new ol.style.Circle({ radius: flagged ? 7 : 5, fill: new ol.style.Fill({ color: c }), stroke: new ol.style.Stroke({ color: '#fff', width: 1.5 }) }),
+    });
+    styleCache.set(key, s);
+    return s;
+}
+const hlStyle = new ol.style.Style({
+    stroke: new ol.style.Stroke({ color: '#ffd400', width: 6 }),
+    fill: new ol.style.Fill({ color: 'rgba(255,212,0,.25)' }),
+    image: new ol.style.Circle({ radius: 10, fill: new ol.style.Fill({ color: 'rgba(255,212,0,.5)' }), stroke: new ol.style.Stroke({ color: '#ffd400', width: 3 }) }),
+});
+
+// 지적 도형을 눈에 띄게 깜빡이는 표시(주황 — 빨간 지적 도형·노란 선택 표시와 구분된다)
+const blinkStyle = new ol.style.Style({
+    stroke: new ol.style.Stroke({ color: '#ff8a00', width: 9 }),
+    fill: new ol.style.Fill({ color: 'rgba(255,138,0,.45)' }),
+    image: new ol.style.Circle({ radius: 15, fill: new ol.style.Fill({ color: 'rgba(255,138,0,.55)' }), stroke: new ol.style.Stroke({ color: '#ff8a00', width: 4 }) }),
+});
+const BLINK_TIMES = 5, BLINK_ON = 300, BLINK_OFF = 220, BLINK_MAX = 500;   // 5번 깜빡. 도형이 아주 많으면 앞의 500건만(느려지지 않게)
+let blinkToken = 0;
+function blink(features, delay) {
+    const token = ++blinkToken;   // 새 깜빡임이 시작되면 이전 것은 멈춘다
+    const src = blinkLayer.getSource();
+    src.clear(); blinkLayer.setVisible(false);
+    if (!features.length) return;
+    src.addFeatures(features.slice(0, BLINK_MAX).map((f) => f.clone()));
+    let n = 0;
+    const step = (on) => {
+        if (token !== blinkToken) return;
+        blinkLayer.setVisible(on);
+        if (on) setTimeout(() => step(false), BLINK_ON);
+        else if (++n < BLINK_TIMES) setTimeout(() => step(true), BLINK_OFF);
+        else src.clear();
+    };
+    setTimeout(() => step(true), delay || 0);
+}
+
+function tileSource(type, ext) {
+    const src = new ol.source.XYZ({
+        tileUrlFunction: (tc) => (tc ? `/api/vworld-tile/${type}/${tc[0]}/${tc[2]}/${tc[1]}` : undefined),
+        maxZoom: 19, transition: 0,
+    });
+    src.on('tileloadend', () => { tileOk++; });
+    src.on('tileloaderror', () => {
+        tileErr++;
+        if (!tileOk && tileErr >= 3 && !basemapNote) {
+            basemapNote = true;
+            showAlert('배경지도를 불러오지 못했습니다(인터넷 연결 또는 브이월드 키를 확인하세요). 도형만 표시합니다.');
+        }
+    });
+    return src;
+}
+
+function showAlert(text) { const a = $('alert'); a.textContent = text; a.style.display = text ? 'block' : 'none'; }
+
+function setBase(mode) {
+    if (!map) return;
+    baseLayer.setVisible(mode === 'base');
+    satLayer.setVisible(mode === 'sat');
+    hybridLayer.setVisible(mode === 'sat' && $('chkLabel').checked);
+    $('lblWrap').style.display = mode === 'sat' ? '' : 'none';
+    $('credit').style.display = mode === 'off' ? 'none' : 'block';
+    document.querySelectorAll('#seg button').forEach((b) => b.classList.toggle('on', b.dataset.m === mode));
+    if (mode === 'off') { basemapNote = false; tileOk = 0; tileErr = 0; showAlert(outOfKoreaNote); }
+    store.set('checker.basemap', mode);
+}
+
+let outOfKoreaNote = '';
+
+function buildMap() {
+    const features = new ol.format.GeoJSON();
+    const kindZ = { Polygon: 10, Line: 20, Point: 30 };
+    let total = 0; const outside = [];
+    for (const layer of data.layers) {
+        const src = new ol.source.Vector();
+        const list = layer.features.map((f) => {
+            const feat = features.readFeature({ type: 'Feature', geometry: f.g, properties: {} }, { dataProjection: 'EPSG:4326', featureProjection: 'EPSG:3857' });
+            feat.set('lc', layer.code); feat.set('i', f.i); feat.set('f', f.f);
+            return feat;
+        });
+        src.addFeatures(list);
+        total += list.length;
+        const vl = new ol.layer.Vector({
+            source: src, zIndex: kindZ[layer.kind] || 25,
+            style: (feat) => styleFor(layer, !!feat.get('f')),
+        });
+        vl.set('code', layer.code);
+        vlayers.set(layer.code, vl);
+        // 한국 범위 밖이면 좌표계가 잘못됐을 가능성이 크다 — 알려 준다
+        if (list.length) {
+            const [minX, minY, maxX, maxY] = ol.proj.transformExtent(src.getExtent(), 'EPSG:3857', 'EPSG:4326');
+            if (minX < 123 || maxX > 133 || minY < 32 || maxY > 39.5) { layer.outside = true; outside.push(layer.name); }
+        }
+    }
+    outOfKoreaNote = outside.length ? `도형이 한국 범위 밖에 있는 레이어가 있습니다(${outside.join(', ')}) — 좌표계나 좌표 값이 잘못됐을 수 있습니다.` : '';
+
+    baseLayer = new ol.layer.Tile({ source: tileSource('Base'), visible: false, zIndex: 1 });
+    satLayer = new ol.layer.Tile({ source: tileSource('Satellite'), visible: false, zIndex: 1 });
+    hybridLayer = new ol.layer.Tile({ source: tileSource('Hybrid'), visible: false, zIndex: 2 });
+    highlight = new ol.layer.Vector({ source: new ol.source.Vector(), style: hlStyle, zIndex: 100 });
+    blinkLayer = new ol.layer.Vector({ source: new ol.source.Vector(), style: blinkStyle, zIndex: 101, visible: false });
+    map = new ol.Map({
+        target: 'map', controls: [],
+        layers: [baseLayer, satLayer, hybridLayer, ...vlayers.values(), highlight, blinkLayer],
+        view: new ol.View({ center: ol.proj.fromLonLat([127.8, 36.0]), zoom: 7, maxZoom: 20 }),
+    });
+    map.on('singleclick', onClick);
+    map.on('pointermove', (e) => { map.getTargetElement().style.cursor = map.hasFeatureAtPixel(e.pixel, { hitTolerance: 6, layerFilter: (l) => l !== highlight }) ? 'pointer' : ''; });
+    fitAll();
+    return total;
+}
+
+function fitAll() {
+    const ext = ol.extent.createEmpty();
+    vlayers.forEach((vl) => { if (vl.getVisible()) ol.extent.extend(ext, vl.getSource().getExtent()); });
+    if (ol.extent.isEmpty(ext)) return;
+    map.getView().fit(ext, { padding: [50, 50, 50, 50], maxZoom: 18 });
+}
+
+// ── 지적 도형(검수에서 걸린 도형)으로 이동 ──
+let bad = [], badPos = -1;
+function collectBad() {
+    bad = [];
+    vlayers.forEach((vl) => { if (vl.getVisible()) vl.getSource().getFeatures().forEach((f) => { if (f.get('f')) bad.push(f); }); });
+    if (badPos >= bad.length) badPos = -1;
+    updateErrNav();
+}
+function updateErrNav() {
+    const hasBad = bad.length > 0;
+    $('errtitle').innerHTML = hasBad ? `<span class="tag bad">지적 도형 ${fmt(bad.length)}건</span> 눌러서 위치로 이동` : '<span class="none">표시 중인 지적 도형이 없습니다.</span>';
+    $('errPos').textContent = hasBad ? `${badPos >= 0 ? badPos + 1 : '-'} / ${fmt(bad.length)}` : '-';
+    ['errPrev', 'errNext', 'errAll'].forEach((id) => { $(id).disabled = !hasBad; });
+}
+function fitBad() {
+    if (!bad.length) return fitAll();
+    const ext = ol.extent.createEmpty();
+    bad.forEach((f) => ol.extent.extend(ext, f.getGeometry().getExtent()));
+    map.getView().fit(ext, { padding: [60, 60, 60, 60], maxZoom: 18, duration: 250 });
+    blink(bad, 300);
+}
+function goBad(step) {
+    if (!bad.length) return;
+    badPos = badPos < 0 ? (step > 0 ? 0 : bad.length - 1) : (badPos + step + bad.length) % bad.length;
+    const f = bad[badPos];
+    const infoOpen = 340;   // 오른쪽 속성 창에 가리지 않게 비워 둔다
+    map.getView().fit(f.getGeometry().getExtent(), { padding: [70, infoOpen, 70, 70], maxZoom: 18, duration: 300 });
+    selectFeature(f);
+    blink([f], 320);   // 이동이 끝난 뒤부터 5번 깜빡
+}
+
+function renderLayers() {
+    $('layers').innerHTML = data.layers.map((l) => {
+        const drawn = l.features.length;
+        const notes = [];
+        if (l.flagged) notes.push(`<span class="tag bad">지적 ${fmt(l.flagged)}</span>`);
+        if (l.crsUnmatched) notes.push('<span class="tag warn">좌표계 인식 실패</span>');
+        else if (l.noGeom) notes.push(`<span class="tag warn">도형 없음 ${fmt(l.noGeom)}</span>`);
+        if (l.outside) notes.push('<span class="tag warn">한국 밖</span>');
+        if (l.truncated) notes.push(`<span class="tag warn">${fmt(l.truncated)}건 생략</span>`);
+        return `<label class="lyr"><input type="checkbox" data-code="${esc(l.code)}" checked>
+            <span class="sw" style="background:${colorOf(l.code)}"></span>
+            <span><span class="nm">${esc(l.name)}</span><div class="meta">${l.kindLabel ? l.kindLabel + ' · ' : ''}${fmt(drawn)} / ${fmt(l.total)}건 ${notes.join('')}</div></span></label>`;
+    }).join('') || '<div style="padding:16px;color:var(--muted)">이 구간에는 표시할 레이어가 없습니다.</div>';
+}
+
+async function onClick(e) {
+    const hit = map.forEachFeatureAtPixel(e.pixel, (f, layer) => (layer === highlight ? undefined : f), { hitTolerance: 6 });
+    if (!hit) { highlight.getSource().clear(); $('info').style.display = 'none'; return; }
+    selectFeature(hit);
+}
+
+async function selectFeature(hit) {
+    highlight.getSource().clear();
+    const k = bad.indexOf(hit);
+    if (k >= 0) { badPos = k; updateErrNav(); }
+    highlight.getSource().addFeature(hit.clone());
+    const info = $('info');
+    info.style.display = 'block';
+    info.innerHTML = '<div style="padding:14px">불러오는 중…</div>';
+    try {
+        const res = await fetch(`/api/map-feature?index=${index}&layer=${encodeURIComponent(hit.get('lc'))}&i=${hit.get('i')}`);
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || '속성을 읽지 못했습니다.');
+        const f = hit.get('f') || 0;
+        const reasons = [1, 2, 4, 8, 16].filter((b) => f & b).map((b) => `<span class="tag bad">${esc(data.flagText[b])}</span>`).join('');
+        info.innerHTML = `<button class="x" title="닫기">×</button><h3>${esc(d.layer)}</h3><div class="id">${esc(d.pk || '(ID 없음)')}</div>
+            ${reasons ? `<div class="flags">${reasons}</div>` : ''}
+            <table>${d.attrs.map((a) => `<tr><td>${esc(a.label || a.field)}${a.label ? `<br><small>${esc(a.field)}</small>` : ''}</td><td>${esc(a.value)}</td></tr>`).join('')}</table>`;
+        info.querySelector('.x').onclick = () => { info.style.display = 'none'; highlight.getSource().clear(); };
+    } catch (err) {
+        info.innerHTML = `<div style="padding:14px">${esc(err.message)}</div>`;
+    }
+}
+
+(async () => {
+    try {
+        if (typeof ol === 'undefined') throw new Error('지도 라이브러리를 불러오지 못했습니다.');
+        const res = await fetch('/api/map-data?index=' + index);
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || '도형을 불러오지 못했습니다.');
+        document.title = '납품 도형 지도 (검수용) - ' + (label || '구간');
+        $('title').innerHTML = '납품 도형 지도 <small>' + esc(label) + '</small>';
+        renderLayers();
+        const total = buildMap();
+        if (!total) { $('msg').textContent = '이 구간에는 지도에 그릴 도형이 없습니다(SHP가 없거나 좌표계를 인식하지 못했습니다).'; return; }
+        $('msg').remove();
+        $('layers').addEventListener('change', (e) => { const cb = e.target.closest('input[data-code]'); if (cb) { vlayers.get(cb.dataset.code).setVisible(cb.checked); collectBad(); } });
+        const setAll = (on) => { document.querySelectorAll('#layers input[data-code]').forEach((cb) => { cb.checked = on; vlayers.get(cb.dataset.code).setVisible(on); }); collectBad(); };
+        $('allOn').onclick = () => setAll(true);
+        $('allOff').onclick = () => { setAll(false); highlight.getSource().clear(); $('info').style.display = 'none'; };
+        $('errPrev').onclick = () => goBad(-1);
+        $('errNext').onclick = () => goBad(1);
+        $('errAll').onclick = () => fitBad();
+        $('fitAllBtn').onclick = () => fitAll();
+        $('zin').onclick = () => map.getView().animate({ zoom: map.getView().getZoom() + 1, duration: 150 });
+        $('zout').onclick = () => map.getView().animate({ zoom: map.getView().getZoom() - 1, duration: 150 });
+        document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { $('info').style.display = 'none'; highlight.getSource().clear(); } });
+        // 배경지도: 키가 없으면 끈다. 있으면 지난번에 고른 것을 기억한다(처음에는 끔).
+        const segBtns = document.querySelectorAll('#seg button');
+        if (!data.basemap) {
+            segBtns.forEach((b) => { if (b.dataset.m !== 'off') { b.disabled = true; b.title = '브이월드 키가 설정되어 있지 않습니다'; } });
+        } else {
+            segBtns.forEach((b) => b.addEventListener('click', () => setBase(b.dataset.m)));
+            $('chkLabel').addEventListener('change', () => { if (satLayer.getVisible()) hybridLayer.setVisible($('chkLabel').checked); });
+            const saved = store.get('checker.basemap');
+            if (saved === 'base' || saved === 'sat') setBase(saved);
+        }
+        showAlert(outOfKoreaNote);
+        map.updateSize();   // 화면 크기가 정해진 뒤에 맞춘다 — 지적 도형이 있으면 그 위치로, 없으면 납품 전체로
+        collectBad();
+        if (bad.length) { const ext = ol.extent.createEmpty(); bad.forEach((f) => ol.extent.extend(ext, f.getGeometry().getExtent())); map.getView().fit(ext, { padding: [60, 60, 60, 60], maxZoom: 18 }); blink(bad, 400); } else fitAll();
+        window.addEventListener('resize', () => map.updateSize());
+    } catch (e) {
+        $('msg').textContent = e.message || '도형을 불러오지 못했습니다.';
+    }
+})();
+</script>
+</body>
+</html>

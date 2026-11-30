@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>도로대장 조서 (검수용)</title>
+<style>
+:root { --bg: #e9edf3; --bar: #1c2a44; --tab: #2f4166; --tab-text: #c7d3e8; --tab-on: #e9edf3; --tab-on-text: #111; --accent: #2c6db5; --ok: #5a7a4a; --paper: #fff; --line: #9aa6b8; --text: #1b2430; }
+@media (prefers-color-scheme: dark) { :root { --bg: #151a22; --bar: #0f1420; --tab: #232d42; --tab-text: #a9b8d2; --tab-on: #151a22; --tab-on-text: #e6ebf2; --paper: #1d2430; --line: #46526a; --text: #dfe6f1; } }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: "Malgun Gothic", "Apple SD Gothic Neo", sans-serif; background: var(--bg); color: var(--text); }
+#bar { position: sticky; top: 0; z-index: 10; background: var(--bar); padding: 8px 8px 0; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; }
+#title { width: 100%; color: #fff; font-weight: 700; font-size: .95rem; padding: 2px 4px 6px; display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+#title small { color: #9fb2d3; font-weight: 400; }
+#tabs { display: flex; flex-wrap: wrap; gap: 2px; flex: 1; }
+.tab { border: none; background: var(--tab); color: var(--tab-text); padding: 8px 14px; font: inherit; font-size: .82rem; cursor: pointer; border-radius: 4px 4px 0 0; }
+.tab.on { background: var(--tab-on); color: var(--tab-on-text); font-weight: 700; }
+#actions { display: flex; gap: 6px; margin: 0 4px 8px auto; }
+#actions button { border: none; border-radius: 4px; padding: 7px 12px; font: inherit; font-size: .8rem; font-weight: 700; cursor: pointer; color: #fff; background: var(--accent); }
+#actions button.alt { background: var(--ok); }
+#actions button:disabled { opacity: .6; cursor: default; }
+.panel { padding: 16px; overflow-x: auto; }
+table { border-collapse: collapse; background: var(--paper); color: var(--text); }
+td, th { border: 1px solid var(--line); padding: 4px 8px; font-size: .82rem; white-space: nowrap; }
+#msg { padding: 40px; color: #666; }
+#note { padding: 8px 16px 24px; color: #7a8599; font-size: .78rem; }
+@media print { #bar, #note { display: none; } body { background: #fff; } }
+</style>
+</head>
+<body>
+<div id="bar">
+    <div id="title"></div>
+    <div id="tabs"></div>
+    <div id="actions"></div>
+</div>
+<div id="msg">조서를 불러오는 중입니다…</div>
+<div id="panels"></div>
+<div id="note"></div>
+<script src="/vendor/xlsx.full.min.js"></script>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const params = new URLSearchParams(location.search);
+const index = Number(params.get('index') || 0);
+const label = params.get('label') || '';
+const total = Number(params.get('total') || 1);
+
+(async () => {
+    try {
+        if (typeof XLSX === 'undefined') throw new Error('엑셀 해석 라이브러리를 불러오지 못했습니다.');
+        const res = await fetch('/api/ledger.xlsx?index=' + index);
+        if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || '조서를 만들지 못했습니다.'); }
+        const wb = XLSX.read(await res.arrayBuffer(), { type: 'array' });
+        document.title = '도로대장 조서 (검수용) - ' + (label || '구간');
+        $('title').innerHTML = '도로대장 조서 <small>' + esc(label) + ' · 이번 납품 파일의 데이터로 만든 검수용 조서입니다</small>';
+        $('tabs').innerHTML = wb.SheetNames.map((n, i) => '<button class="tab' + (i ? '' : ' on') + '" data-i="' + i + '">' + esc(n) + '</button>').join('');
+        $('panels').innerHTML = wb.SheetNames.map((n, i) => '<div class="panel" data-i="' + i + '"' + (i ? ' style="display:none"' : '') + '>' + XLSX.utils.sheet_to_html(wb.Sheets[n], { editable: false }) + '</div>').join('');
+        $('actions').innerHTML = '<button id="dl1">이 구간 엑셀 저장</button>' + (total > 1 ? '<button id="dlAll" class="alt">전체 구간 ZIP 저장</button>' : '');
+        $('dl1').onclick = () => { location.href = '/api/ledger.xlsx?download=1&index=' + index; };
+        if ($('dlAll')) $('dlAll').onclick = () => { location.href = '/api/ledger-all.zip'; };
+        $('note').textContent = '서버에 올리면 같은 서식으로 만들어지지만, 서버 조서에는 그 구간에 이미 등록된 다른 데이터도 함께 들어갑니다. 코드는 정의서 기준으로 한글로 풀어 표시됩니다.';
+        $('msg').remove();
+        $('tabs').addEventListener('click', (e) => {
+            const b = e.target.closest('.tab'); if (!b) return;
+            document.querySelectorAll('.tab').forEach((t) => t.classList.toggle('on', t === b));
+            document.querySelectorAll('.panel').forEach((p) => { p.style.display = p.dataset.i === b.dataset.i ? '' : 'none'; });
+        });
+    } catch (e) {
+        $('msg').textContent = e.message || '조서를 불러오지 못했습니다.';
+    }
+})();
+</script>
+</body>
+</html>

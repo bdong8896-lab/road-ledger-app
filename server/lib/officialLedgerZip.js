@@ -3,53 +3,13 @@
 // 쓰는 조서는 국토부 표준서식으로 "구간 하나 = 워크북 하나"다
 // (officialLedgerForm.js). 그래서 구간마다 서식 워크북을 만들고
 // sectionExport.js와 같은 방식(adm-zip)으로 묶어서 한 번에 내려준다.
-const ExcelJS = require('exceljs');
 const AdmZip = require('adm-zip');
 const pool = require('../db');
-const { buildSummarySheets } = require('./officialLedgerForm');
-const { buildFacilitySheets } = require('./officialLedgerFacilitySheets');
-const { buildRemainingSheets } = require('./officialLedgerFacilitySheets2');
-const { buildBridgeTunnelSheets } = require('./officialLedgerBridgeTunnel');
+const { buildWorkbookFromData, FACILITY_TABLES, FACILITY_TABLES_2, ORDER_COLUMN_OVERRIDES, BRIDGE_TUNNEL_TABLES } = require('./officialLedgerBuild');
 
 function safeFileNamePart(s) {
     return String(s || '').replace(/[/\\:*?"<>|]/g, '_').trim();
 }
-
-// 부속시설 gov_* 테이블은 road_sections와 FK가 아니라 (road_rank, road_no, sect)
-// 업무키로 매칭한다(routes/sections.js의 FACILITY_TABLE_MAP 주석과 동일한 규칙).
-const FACILITY_TABLES = {
-    signs: 'gov_sign',
-    streetLights: 'gov_street_light',
-    signalLamps: 'gov_signal_lamp',
-    soundProofings: 'gov_sound_proofing',
-    streetTrees: 'gov_street_tree',
-};
-
-// officialLedgerFacilitySheets2.js가 다루는 15종 — 대부분 sect_st(위치)로 정렬하지만
-// gov_landuse(도로구역)만 필지 단위라 위치 컬럼이 없어 rdid로 정렬한다.
-const FACILITY_TABLES_2 = {
-    xpoints: 'gov_xpoint',
-    xrails: 'gov_xrail',
-    slopes: 'gov_slope',
-    stopbays: 'gov_stopbay',
-    sides: 'gov_side',
-    stones: 'gov_stone',
-    walls: 'gov_wall',
-    boxPipes: 'gov_box_pipe',
-    medianStrips: 'gov_median_strip',
-    noris: 'gov_nori',
-    defences: 'gov_defence',
-    dipEqps: 'gov_dip_eqp',
-    pathways: 'gov_pathway',
-    realnths: 'gov_realnth',
-    landuses: 'gov_landuse',
-};
-// 정렬 기준 컬럼 — 대부분 sect_st(위치)지만 예외가 있다: gov_xpoint는 위치가
-// sect_st_km, gov_landuse(도로구역)는 필지 단위라 위치 컬럼 자체가 없다(rdid로 대체).
-const ORDER_COLUMN_OVERRIDES = {
-    gov_xpoint: 'sect_st_km NULLS LAST',
-    gov_landuse: 'rdid',
-};
 
 async function fetchByTableMap(tableMap, section) {
     const entries = await Promise.all(
@@ -83,21 +43,11 @@ async function fetchGovSection(section) {
 // 구간)과 미리보기(새창에서 구간 1개만 확인, routes/sections.js의
 // /ledger-report-preview)가 이 함수를 공유한다.
 async function buildSectionWorkbook(section) {
-    const workbook = new ExcelJS.Workbook();
-    workbook.creator = '도로대장시스템';
-    workbook.created = new Date();
     const gs = await fetchGovSection(section);
-    buildSummarySheets(workbook, section, gs);
-    const facilityData = await fetchByTableMap(FACILITY_TABLES, section);
-    buildFacilitySheets(workbook, section, facilityData);
-    const facilityData2 = await fetchByTableMap(FACILITY_TABLES_2, section);
-    buildRemainingSheets(workbook, section, facilityData2);
-    const { bridges, tunnels } = await fetchByTableMap(
-        { bridges: 'gov_bridge', tunnels: 'gov_tunnel' },
-        section
-    );
-    buildBridgeTunnelSheets(workbook, section, bridges, tunnels);
-    return workbook;
+    const facility = await fetchByTableMap(FACILITY_TABLES, section);
+    const facility2 = await fetchByTableMap(FACILITY_TABLES_2, section);
+    const { bridges, tunnels } = await fetchByTableMap(BRIDGE_TUNNEL_TABLES, section);
+    return buildWorkbookFromData(section, { gs, facility, facility2, bridges, tunnels });
 }
 
 async function buildOfficialLedgerZip(sections) {

@@ -146,7 +146,8 @@ function renderSections(r) {
     const secs = (r.integrity && r.integrity.sections) || [];
     if (!secs.length) return '';
     const chip = (cls, text) => `<span class="chip ${cls}">${text}</span>`;
-    const rows = secs.map((s) => {
+    const ledgers = r.ledger || [];
+    const rows = secs.map((s, i) => {
         const c = [];
         if (!s.hasSection) c.push(chip('err', s.sectionNameTypo ? '총괄 파일명 오류' : '총괄 없음'));
         if (s.issues.dup) c.push(chip('err', `ID 중복 ${fmt(s.issues.dup)}`));
@@ -159,11 +160,14 @@ function renderSections(r) {
         return `<tr><td class="mono">${esc(s.deliveryCode)}</td>
             <td>${esc(s.roadName || '-')} <span class="mono">${esc(s.roadNo)}-${esc(s.sect)}</span></td>
             <td class="num">${fmt(s.layerCount)}</td><td class="num">${fmt(s.newTotal)}</td><td class="num">${fmt(s.deleteTotal)}</td>
-            <td>${c.join('') || chip('ok', '이상 없음')}<details><summary>레이어별 건수</summary><div style="margin-top:4px">${layerList || '-'}</div></details></td></tr>`;
+            <td>${c.join('') || chip('ok', '이상 없음')}<details><summary>레이어별 건수</summary><div style="margin-top:4px">${layerList || '-'}</div></details></td>
+            <td>${ledgers[i] ? `<a class="noprint" target="_blank" rel="noopener" href="/ledger.html?index=${i}&total=${ledgers.length}&label=${encodeURIComponent((s.roadName || s.deliveryCode) + ' ' + (s.sect ? s.sect + '구간' : ''))}"><button type="button">조서 보기</button></a>` : ''}
+            ${ledgers[i] ? `<a class="noprint" target="_blank" rel="noopener" href="/map.html?index=${i}&label=${encodeURIComponent((s.roadName || s.deliveryCode) + ' ' + (s.sect ? s.sect + '구간' : ''))}"><button type="button">지도 보기</button></a>` : ''}</td></tr>`;
     }).join('');
-    return `<section class="card"><h2>구간별 요약</h2><div class="scroll"><table>
-        <thead><tr><th>관리번호</th><th>노선·구간</th><th class="num">레이어</th><th class="num">신규</th><th class="num">삭제</th><th>점검 결과</th></tr></thead><tbody>${rows}</tbody></table></div>
-        <div class="hint">관리번호 폴더 하나가 노선의 한 구간입니다. 도로대장총괄(A0020000)이 없는 구간은 새로 만들어지지 않고, 서버에 이미 있는 구간에만 시설물이 붙습니다.</div></section>`;
+    const allBtn = ledgers.length > 1 ? `<a class="noprint" href="/api/ledger-all.zip"><button type="button">전체 조서 ZIP 저장 (${ledgers.length}개 구간)</button></a>` : '';
+    return `<section class="card"><div class="section-actions"><h2 style="margin:0">구간별 요약</h2>${allBtn}</div><div class="scroll"><table>
+        <thead><tr><th>관리번호</th><th>노선·구간</th><th class="num">레이어</th><th class="num">신규</th><th class="num">삭제</th><th>점검 결과</th><th>조서·지도</th></tr></thead><tbody>${rows}</tbody></table></div>
+        <div class="hint">관리번호 폴더 하나가 노선의 한 구간입니다. 도로대장총괄(A0020000)이 없는 구간은 새로 만들어지지 않고, 서버에 이미 있는 구간에만 시설물이 붙습니다.<br>[조서 보기]는 이 납품 파일의 데이터로 국토부 표준서식 도로대장 조서를 만들어 새 탭에 보여 줍니다(서버의 조서와 같은 서식).<br>[지도 보기]는 납품 파일의 도형(SHP)을 지도에 그려 보여 줍니다. 배경지도(브이월드 일반/위성)는 켜고 끌 수 있고, 검수에서 지적된 도형은 빨갛게 표시됩니다.</div></section>`;
 }
 
 // 납품 데이터 점검 — ID 중복, 신규·삭제 충돌, 도형 종류, 한글 인코딩, 관리번호 일치, 파일 손상
