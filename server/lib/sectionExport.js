@@ -210,8 +210,8 @@ const STORE_ONLY_RE = /\.(jpe?g|png|gif|bmp|pdf|zip|mp4|mov)$/i;
 
 function exportFilename(sections, zipLabel) {
     if (sections.length === 1) {
-        const s = sections[0];
-        return `${safeFileNamePart(s.route_name) || s.rdid}_${s.rdid}.zip`;
+        // 구간 하나 = 원본 납품과 같은 "{관리번호}.zip"(예: 589502026008001.zip). 내용물 폴더명(buildPrefix)과 같은 값이다.
+        return `${safeFileNamePart(buildPrefix(sections[0])) || sections[0].rdid}.zip`;
     }
     return `${safeFileNamePart(zipLabel) || '전체자료'}_${new Date().toISOString().slice(0, 10)}.zip`;
 }

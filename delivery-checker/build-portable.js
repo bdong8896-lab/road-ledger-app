@@ -21,11 +21,20 @@ const LIB_FILES = [
     'govCodebook.js', 'codeAliases.js', // V-1 코드표 대조
     'govLayerGeom.js', // 도형 종류(점/선/면) 점검
     'govColumnCodes.js', // V-1 레이어·칸별 코드 목록
+    'codeRevisions.js', // 개정 지침서가 바꾼 코드 보정(govCodebook·govColumnCodes 가 불러온다)
     // 도로대장 조서(검수한 납품 파일로 만드는 국토부 표준서식 엑셀) — 서버 조서와 같은 서식 코드
     'ledgerFromDelivery.js', 'officialLedgerBuild.js', 'officialLedgerForm.js', 'officialLedgerFacilitySheets.js',
     'officialLedgerFacilitySheets2.js', 'officialLedgerBridgeTunnel.js', 'roadRank.js',
 ];
 const MODULES = ['iconv-lite', 'proj4', 'adm-zip', 'exceljs'];
+
+// 배포본 변조 감지(license/integrity.js) 대상 — "프로그램" 폴더(appDir) 기준 상대경로.
+// LIB_FILES가 바뀌면 이 목록도 자동으로 같이 늘어난다.
+const PROTECTED_FILES = [
+    'delivery-checker/server.js', 'delivery-checker/checker.js', 'delivery-checker/mapData.js',
+    'delivery-checker/license.js', 'delivery-checker/schema-snapshot.json',
+    ...LIB_FILES.map((f) => 'server/lib/' + f),
+];
 
 function copy(src, dest) {
     fs.mkdirSync(path.dirname(dest), { recursive: true });
@@ -70,7 +79,7 @@ function collectModules(names) {
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-for (const f of ['server.js', 'checker.js', 'mapData.js', 'schema-snapshot.json']) copy(path.join(__dirname, f), path.join(appDir, 'delivery-checker', f));
+for (const f of ['server.js', 'checker.js', 'mapData.js', 'license.js', 'schema-snapshot.json']) copy(path.join(__dirname, f), path.join(appDir, 'delivery-checker', f));
 copy(path.join(__dirname, 'public'), path.join(appDir, 'delivery-checker', 'public'));
 copy(path.join(repo, 'public', 'vendor', 'xlsx.full.min.js'), path.join(appDir, 'delivery-checker', 'public', 'vendor', 'xlsx.full.min.js')); // 조서 화면의 엑셀 해석 라이브러리
 copy(path.join(repo, 'public', 'data', 'managing_agencies.json'), path.join(appDir, 'delivery-checker', 'data', 'managing_agencies.json')); // 조서의 관리기관 이름
@@ -86,8 +95,23 @@ copy(path.join(repo, 'public', 'vendor', 'ol.js'), path.join(appDir, 'delivery-c
         console.log('브이월드 배경지도 키 포함(local-portable/defaults.local.env)');
     } else console.log('브이월드 키가 없어 배경지도 없이 만듭니다(local-portable/defaults.local.env 의 VWORLD_API_KEY).');
 }
+// 접근 활성화 코드 해시 — license.js(활성화 코드 확인 화면)가 쓴다. 평문 활성화 코드는 어디에도 없다(license/set-code.js 주석 참고).
+{
+    const hashFile = path.join(__dirname, 'license', 'code-hash.json');
+    if (!fs.existsSync(hashFile)) throw new Error('license/code-hash.json 이 없습니다 — delivery-checker/license 폴더에서 node set-code.js <활성화 코드> 를 먼저 실행하세요.');
+    copy(hashFile, path.join(appDir, 'delivery-checker', 'license', 'code-hash.json'));
+}
+copy(path.join(__dirname, 'license', 'integrity.js'), path.join(appDir, 'delivery-checker', 'license', 'integrity.js'));
 for (const f of LIB_FILES) copy(path.join(repo, 'server', 'lib', f), path.join(appDir, 'server', 'lib', f));
 copy(path.join(repo, 'server', 'db', 'gov_facility_schema.sql'), path.join(appDir, 'server', 'db', 'gov_facility_schema.sql'));
+// 배포본 변조 감지용 지문 — 핵심 파일이 전부 복사된 지금 상태를 기준으로 계산해서 넣는다(license/integrity.js 참고).
+// 재빌드할 때마다 "지금 소스" 기준으로 새로 계산되므로, 정상적인 소스 수정 → 재빌드 작업은 영향받지 않는다.
+{
+    const integrity = require('./license/integrity');
+    const manifest = integrity.buildManifest(appDir, PROTECTED_FILES);
+    fs.writeFileSync(path.join(appDir, 'delivery-checker', 'license', 'integrity.json'), JSON.stringify(manifest, null, 2));
+    console.log('변조 감지 지문 생성:', PROTECTED_FILES.length, '개 파일');
+}
 for (const m of collectModules(MODULES)) copy(path.join(repo, 'server', 'node_modules', m), path.join(appDir, 'node_modules', m));
 copy(process.execPath, path.join(appDir, 'runtime', 'node.exe'));
 // 문제가 생겼을 때만 쓰는 콘솔 실행(오류 메시지를 직접 볼 수 있다) — 평소에는 exe 를 쓴다

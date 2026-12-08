@@ -9,9 +9,11 @@ try { AdmZip = require('adm-zip'); } catch (e) { AdmZip = require('../server/nod
 const https = require('https');
 const { inspect, defectsToCsv, buildLedger } = require('./checker');
 const { buildMapData, mapFeatureInfo } = require('./mapData');
+const license = require('./license');
 
 const START_PORT = Number(process.env.CHECKER_PORT) || 8765;
 const indexHtml = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
+const activateHtml = fs.readFileSync(path.join(__dirname, 'public', 'activate.html'));
 const ledgerHtml = fs.readFileSync(path.join(__dirname, 'public', 'ledger.html'));
 const mapHtml = fs.readFileSync(path.join(__dirname, 'public', 'map.html'));
 // 지도 화면의 지도 라이브러리(OpenLayers) — 패키지에는 public/vendor 에, 개발 PC에서는 화면 폴더에 있다.
@@ -121,6 +123,29 @@ const server = http.createServer(async (req, res) => {
             return res.end('허용되지 않은 요청입니다.');
         }
         const url = new URL(req.url, 'http://localhost');
+
+        // ---- 활성화 코드 확인 ----  다른 모든 화면·기능보다 먼저 확인한다. 서버·인터넷을 전혀 쓰지 않는다 — license.js 주석 참고.
+        if (req.method === 'POST' && url.pathname === '/api/license/status') {
+            return sendJson(res, 200, license.status());
+        }
+        if (req.method === 'POST' && url.pathname === '/api/license/unlock') {
+            const { password } = await readBody(req);
+            return sendJson(res, 200, license.unlock(password));
+        }
+        if (req.method === 'GET' && url.pathname === '/activate.html') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end(activateHtml);
+        }
+        if (license.status().status !== 'ok') {
+            // 활성화 코드가 확인되지 않은 PC — '/'도 검수 화면 대신 활성화 코드 화면을 보여주고, 그 밖의 모든 요청은 막는다.
+            if (req.method === 'GET' && url.pathname === '/') {
+                res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+                return res.end(activateHtml);
+            }
+            res.writeHead(403, { 'Content-Type': 'application/json; charset=utf-8' });
+            return res.end(JSON.stringify({ error: '활성화 코드 확인이 필요합니다.' }));
+        }
+
         if (req.method === 'GET' && url.pathname === '/') {
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             return res.end(indexHtml);

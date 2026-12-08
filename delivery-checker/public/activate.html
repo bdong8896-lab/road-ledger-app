@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>도로대장 납품 검수 — 활성화 코드 확인</title>
+<style>
+:root {
+    --bg: #f4f6f9; --panel: #ffffff; --panel-2: #eef2f7; --text: #1b2430; --muted: #66758a; --line: #d9e0ea;
+    --accent: #2c6db5; --accent-text: #ffffff;
+    --ok: #1f8a4c; --ok-bg: #e5f5ec; --err: #c0392b; --err-bg: #fdeceb;
+    --radius: 8px;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #12161c; --panel: #1b212a; --panel-2: #232b36; --text: #e6ebf2; --muted: #93a1b5; --line: #323c4a;
+        --accent: #4a90d9; --ok: #4cc17f; --ok-bg: #16301f; --err: #ff7468; --err-bg: #3a1c1a;
+    }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif; }
+main { max-width: 420px; margin: 0 auto; padding: 80px 20px 60px; }
+h1 { font-size: 1.25rem; margin: 0 0 4px; }
+.sub { color: var(--muted); margin-bottom: 20px; font-size: .9rem; }
+.card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; }
+input[type=password] { width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: inherit; letter-spacing: .05em; }
+button { width: 100%; margin-top: 12px; padding: 11px 15px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
+button:disabled { opacity: .5; cursor: not-allowed; }
+.banner { border-radius: var(--radius); padding: 12px 16px; margin-bottom: 14px; border: 1px solid; font-size: .9rem; }
+.banner.err { background: var(--err-bg); border-color: var(--err); color: var(--err); }
+.banner.ok { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
+.hint { color: var(--muted); font-size: .82rem; margin-top: 10px; }
+</style>
+</head>
+<body>
+<main>
+    <h1>활성화 코드 확인</h1>
+    <div class="sub">한 번 입력하면 이 PC에서는 90일 동안 다시 묻지 않습니다.</div>
+    <div id="banner"></div>
+    <div class="card">
+        <input type="password" id="pw" placeholder="활성화 코드" autocomplete="off" autofocus>
+        <button id="btn">확인</button>
+        <div class="hint">활성화 코드는 담당자에게 문의하세요.</div>
+    </div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function banner(kind, msg) { $('banner').innerHTML = msg ? `<div class="banner ${kind}">${msg.replace(/</g, '&lt;')}</div>` : ''; }
+async function post(url, body) {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+}
+async function submit() {
+    const pw = $('pw').value;
+    if (!pw) return;
+    $('btn').disabled = true;
+    banner('', '');
+    try {
+        const { body } = await post('/api/license/unlock', { password: pw });
+        if (body.ok) { banner('ok', '확인되었습니다. 잠시 후 이동합니다.'); setTimeout(() => location.href = '/', 500); return; }
+        banner('err', body.error || '확인에 실패했습니다.');
+    } catch (e) { banner('err', '요청 중 오류가 발생했습니다: ' + e.message); }
+    finally { $('btn').disabled = false; }
+}
+$('btn').addEventListener('click', submit);
+$('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+</script>
+</body>
+</html>

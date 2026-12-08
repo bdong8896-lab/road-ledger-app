@@ -39,3 +39,9 @@ server/server.err.log
 
 # 검수 프로그램: 브이월드 키가 든 설정(개발 PC 테스트용)
 delivery-checker/vworld.json
+
+# 검수 프로그램 접근 활성화 코드(시스템과 무관한 독립 기능, delivery-checker/license.js 참고):
+# 해시 파일(실제 활성화 코드 설정값 — 배포마다 다를 수 있어 커밋하지 않음)
+delivery-checker/license/code-hash.json
+# 검수 프로그램을 직접 실행해 볼 때 생기는 이 PC 전용 "90일간 통과" 상태
+delivery-checker/license-state.json
