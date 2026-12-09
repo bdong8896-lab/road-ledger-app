@@ -9,7 +9,7 @@
 // "코드값 (코드북 없음)"으로 표시해 미해석 값임을 표시한다.
 const {
     THIN, BOX_BORDER, LABEL_FONT, VALUE_FONT, CENTER_WRAP,
-    applyCells, label, data, applyRowHeights, formatRouteNoLabel,
+    applyCells, label, data, applyRowHeights, formatRouteNoLabel, writeMgmtNoCell,
 } = require('./officialLedgerForm');
 const { decodeCode } = require('./govCodebook');
 
@@ -40,6 +40,7 @@ function drawDataRows(ws, startRow, rows, columns) {
             cell.alignment = CENTER_WRAP;
             cell.border = BOX_BORDER;
         });
+        writeMgmtNoCell(ws, r, rec); // 6)관리번호(A열) — 시설물 RDID
         ws.getRow(r).height = 23.1;
     }
     return startRow + count - 1; // 마지막으로 쓴 행 번호

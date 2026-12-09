@@ -80,8 +80,8 @@ function buildSummarySheet1(workbook, section, gs) {
         ['A2', 'A2:B2', '1. 총괄', { font: SECTION_FONT, align: { vertical: 'middle', horizontal: 'left' } }],
 
         label('A3', 'A3:D3', '1)관리번호'),
-        data('E3', 'E3:H3', ''),
-        label('I3', 'I3:Z3', ''), // 실측 서식엔 이 구간이 비어있어 라벨 없이 병합만
+        // 관리번호 = 총괄 레코드의 RDID(27자리, R01...). 실측 서식은 E3:H3 + I3:Z3 두 칸이지만 27자리가 좁은 칸에 안 들어가 한 칸으로 합친다.
+        data('E3', 'E3:Z3', gstr(gs, 'rdid') || section.rdid || ''),
         label('AA3', 'AA3:AD3', '2)관리기관'),
         data('AE3', 'AE3:AH3', section.mco_name || ''),
 
@@ -286,8 +286,19 @@ function buildSummarySheets(workbook, section, gs) {
     buildSummarySheet2(workbook, section, gs);
 }
 
+// 부속시설 시트의 "6)관리번호" 열(A열) — 그 시설물 레코드의 RDID(27자리). 좁은 열이면 27자리가 들어가도록 넓힌다.
+function writeMgmtNoCell(ws, rowNumber, rec) {
+    const cell = ws.getCell(`A${rowNumber}`);
+    cell.value = rec && rec.rdid ? String(rec.rdid) : '';
+    cell.font = VALUE_FONT;
+    cell.alignment = CENTER_WRAP;
+    cell.border = BOX_BORDER;
+    const col = ws.getColumn('A');
+    if (!col.width || col.width < 26) col.width = 26;
+}
+
 module.exports = {
-    buildSummarySheets,
+    buildSummarySheets, writeMgmtNoCell,
     THIN, BOX_BORDER, LABEL_FONT, VALUE_FONT, TITLE_FONT, SECTION_FONT,
     CENTER_WRAP, LEFT_MID, LABEL_FILL,
     applyCells, label, data, applyRowHeights, formatRouteNoLabel,

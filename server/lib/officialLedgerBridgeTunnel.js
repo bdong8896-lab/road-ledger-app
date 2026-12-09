@@ -63,7 +63,7 @@ function buildBridge1Sheet(workbook, section, b, sheetName) {
     applyCells(ws, [
         ['A1', 'A1:E1', '2. 주요시설물 제원', { font: LABEL_FONT }],
         ['A2', 'A2:E2', '2-1. 교량 제원', { font: LABEL_FONT }],
-        label('A3', 'A3:C3', '1)관리번호'), data('D3', 'D3:F3', ''), data('G3', 'G3:L3', ''),
+        label('A3', 'A3:C3', '1)관리번호'), data('D3', 'D3:L3', real(b.rdid)), // 관리번호 = 교량 RDID(27자리) — 실측 서식의 두 칸(D3:F3, G3:L3)을 한 칸으로 합침
         label('M3', null, '2)관리기관'), data('N3', null, v.mco),
 
         label('A4', 'A4:C4', '3)도로의 종류'), data('D4', null, v.roadRank),
@@ -208,7 +208,7 @@ function buildTunnelSheet(workbook, section, t, sheetName) {
     const v = infoLineCells(section);
     applyCells(ws, [
         ['A1', 'A1:E1', '2-2. 터널 제원', { font: LABEL_FONT }],
-        label('A2', 'A2:D2', '1)관리번호'), data('E2', 'E2:G2', ''), data('H2', 'H2:O2', ''),
+        label('A2', 'A2:D2', '1)관리번호'), data('E2', 'E2:O2', real(t.rdid)), // 관리번호 = 터널 RDID(27자리) — 실측 서식의 두 칸(E2:G2, H2:O2)을 한 칸으로 합침
         label('P2', 'P2:R2', '2)관리기관'), data('S2', 'S2:U2', v.mco),
 
         label('A3', 'A3:D3', '3)도로종류'), data('E3', 'E3:G3', v.roadRank),

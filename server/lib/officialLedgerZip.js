@@ -5,6 +5,7 @@
 // sectionExport.js와 같은 방식(adm-zip)으로 묶어서 한 번에 내려준다.
 const AdmZip = require('adm-zip');
 const pool = require('../db');
+const { getMcoNameByCode } = require('./managingAgencies');
 const { buildWorkbookFromData, FACILITY_TABLES, FACILITY_TABLES_2, ORDER_COLUMN_OVERRIDES, BRIDGE_TUNNEL_TABLES } = require('./officialLedgerBuild');
 
 function safeFileNamePart(s) {
@@ -42,7 +43,12 @@ async function fetchGovSection(section) {
 // 구간 하나의 국토부 표준서식 워크북을 만든다 — buildOfficialLedgerZip(zip 여러
 // 구간)과 미리보기(새창에서 구간 1개만 확인, routes/sections.js의
 // /ledger-report-preview)가 이 함수를 공유한다.
-async function buildSectionWorkbook(section) {
+async function buildSectionWorkbook(sectionRow) {
+    // road_sections.mco_name 은 올릴 때 코드표에 없던 코드(예: 납품 값 58950)면 비어 저장된다.
+    // 이후 코드표에 추가돼도 DB 값은 그대로라, 조서를 만들 때 비어 있으면 코드로 다시 찾는다.
+    const section = sectionRow.mco_name || !sectionRow.mco_code
+        ? sectionRow
+        : { ...sectionRow, mco_name: getMcoNameByCode(sectionRow.mco_code) || sectionRow.mco_name };
     const gs = await fetchGovSection(section);
     const facility = await fetchByTableMap(FACILITY_TABLES, section);
     const facility2 = await fetchByTableMap(FACILITY_TABLES_2, section);

@@ -13,7 +13,7 @@
 // 텍스트가 들어있어("측구","석축","옹벽" 등 — 시설 유형과 동일한 상수) 그대로 쓴다.
 const {
     LABEL_FONT, VALUE_FONT, CENTER_WRAP,
-    applyCells, label, data, applyRowHeights, formatRouteNoLabel,
+    applyCells, label, data, applyRowHeights, formatRouteNoLabel, writeMgmtNoCell,
 } = require('./officialLedgerForm');
 const { THIN, BOX_BORDER } = require('./officialLedgerForm');
 const { decodeCode } = require('./govCodebook');
@@ -43,6 +43,7 @@ function drawDataRows(ws, startRow, rows, columns) {
             cell.alignment = CENTER_WRAP;
             cell.border = BOX_BORDER;
         });
+        writeMgmtNoCell(ws, r, rec); // 6)관리번호(A열) — 시설물 RDID
         ws.getRow(r).height = 23.1;
     }
     return startRow + count - 1;
