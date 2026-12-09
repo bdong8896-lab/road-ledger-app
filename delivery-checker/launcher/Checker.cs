@@ -21,10 +21,13 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("도로대장 납품 검수")]
 [assembly: AssemblyDescription("도로대장 납품 폴더·ZIP을 서버에 올리기 전에 검사하는 프로그램")]
 [assembly: AssemblyProduct("도로대장 납품 검수 (Road Ledger Delivery Checker)")]
-[assembly: AssemblyCompany("")]
-[assembly: AssemblyCopyright("")]
+[assembly: AssemblyCompany("__LEGAL_OWNER__")]
+[assembly: AssemblyCopyright("__COPYRIGHT_NOTICE__")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
+// 배포본 추적용 숨은 식별자(워터마크) — build-portable.js가 빌드마다 값을 채워 넣는다. 탐색기 "속성"
+// 일반 탭에는 안 보이고(파일 설명/회사/저작권만 거기 표시됨), .NET 어셈블리 메타데이터를 직접 읽어야 보인다.
+[assembly: AssemblyMetadata("BuildId", "__BUILD_ID__")]
 
 // 이 창(exe)이 어떤 이유로든 끝나면(작업 관리자로 종료, 오류 등) 띄워 둔 검수 서버(node.exe)도 함께 끝나게 묶어 두는 장치.
 // Windows 작업 개체(Job Object)의 "핸들이 닫히면 소속 프로세스를 모두 종료" 옵션을 쓴다. 실패해도(구형 환경 등) 프로그램은 그대로 동작한다.

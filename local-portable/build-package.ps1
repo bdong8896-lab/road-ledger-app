@@ -83,22 +83,50 @@ try {
     Copy-Item (Join-Path $here 'assets\app.ico') (Join-Path $stage 'scripts\app.ico') -Force
     Copy-Item (Join-Path $here 'assets\app-256.png') (Join-Path $stage 'scripts\app-256.png') -Force
 
+    # defaults.local.env(이 PC 전용, git에 안 올라감)를 exe 컴파일 전에 먼저 읽는다 — LEGAL_OWNER가
+    # 저작권 고지 문구에 필요하기 때문. 나머지 값(VWorld 키 등)은 아래에서 그대로 재사용한다.
+    $defLocal = Join-Path $here 'defaults.local.env'
+    $dv = @{}
+    if (Test-Path $defLocal) {
+        foreach ($line in [System.IO.File]::ReadAllLines($defLocal, [System.Text.Encoding]::UTF8)) { if ($line -match '^\s*([A-Z_]+)\s*=\s*(.*)$') { $dv[$Matches[1]] = $Matches[2].Trim() } }
+    }
+    $legalOwner = $dv['LEGAL_OWNER']
+    $copyrightNotice = ''
+    if ($legalOwner) { $copyrightNotice = "Copyright (c) $(Get-Date -Format yyyy) $legalOwner. All rights reserved. 사전 동의 없는 복제·배포·수정·역분석을 금지합니다." }
+    # 배포본 추적용 숨은 식별자(워터마크) — 패키지마다 자동 생성. exe 어셈블리 메타데이터와
+    # app/server/watermark.json(엑셀 조서 문서 속성에 실림 — server/lib/officialLedgerBuild.js 참고)에 심는다.
+    $buildId = (Get-Date -Format 'yyyyMMdd') + '-' + ([guid]::NewGuid().ToString('N').Substring(0, 8))
+    # PowerShell 5.1의 -Encoding utf8은 BOM을 붙여서, Node의 JSON.parse가 그 BOM 때문에 조용히 실패한다
+    # (워터마크가 "빈 값"으로 들어가 버림) — .NET으로 직접 써서 BOM 없는 UTF-8로 만든다.
+    $watermarkJson = @{ buildId = $buildId } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText((Join-Path $app 'server\watermark.json'), $watermarkJson, (New-Object System.Text.UTF8Encoding $false))
+
     # 실행 파일 RoadLedger.exe — 아이콘이 든 작은 시작 프로그램(콘솔 창 없이 실행 관리 창을 띄운다). .NET Framework 의 csc.exe 로 컴파일한다.
+    # launcher/Launcher.cs의 자리표시자(__LEGAL_OWNER__ 등)를 실제 값으로 채운 임시 복사본을 컴파일한다
+    # (원본 소스에는 빌드마다 바뀌는 값을 남기지 않는다 — delivery-checker/build-portable.js와 같은 방식).
     $csc = Join-Path $env:windir 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     if (-not (Test-Path $csc)) { $csc = Join-Path $env:windir 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
     if (-not (Test-Path $csc)) { Fail 'csc.exe(.NET Framework 4)를 찾을 수 없어 RoadLedger.exe 를 만들 수 없습니다.' }
+    $launcherSrc = Get-Content (Join-Path $here 'launcher\Launcher.cs') -Raw -Encoding UTF8
+    $launcherSrc = $launcherSrc.Replace('__LEGAL_OWNER__', $legalOwner).Replace('__COPYRIGHT_NOTICE__', $copyrightNotice).Replace('__BUILD_ID__', $buildId)
+    $launcherSrcPath = Join-Path $OutDir '_Launcher.generated.cs'
+    Set-Content -Path $launcherSrcPath -Value $launcherSrc -Encoding utf8
     $exeOut = Join-Path $stage 'RoadLedger.exe'
-    $cscOut = & $csc /nologo /target:winexe "/out:$exeOut" "/win32icon:$(Join-Path $here 'assets\app.ico')" /codepage:65001 /optimize+ /r:System.Windows.Forms.dll /r:System.dll (Join-Path $here 'launcher\Launcher.cs') 2>&1
+    $cscOut = & $csc /nologo /target:winexe "/out:$exeOut" "/win32icon:$(Join-Path $here 'assets\app.ico')" /codepage:65001 /optimize+ /r:System.Windows.Forms.dll /r:System.dll $launcherSrcPath 2>&1
+    Remove-Item $launcherSrcPath -Force -ErrorAction SilentlyContinue
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $exeOut)) { Fail "RoadLedger.exe 컴파일 실패:`n$($cscOut -join "`n")" }
-    Write-Host "  RoadLedger.exe 생성 ($([math]::Round((Get-Item $exeOut).Length / 1KB)) KB)"
+    Write-Host "  RoadLedger.exe 생성 ($([math]::Round((Get-Item $exeOut).Length / 1KB)) KB)$(if ($legalOwner) { ' (저작권 고지 포함)' } else { ' (저작권 고지 없음 — defaults.local.env에 LEGAL_OWNER= 추가 시 포함)' })"
+
+    # 배포본 변조 감지 지문(server/lib/integrity.js) — app/server·app/public-dist의 모든 코드 파일을 지문 찍어
+    # app/server/integrity.json에 넣는다. 운영 서버(git 배포)에는 이 파일이 없어 검사 자체가 조용히 꺼진다 —
+    # 이 포터블 패키지에서만 작동한다. 재패키징할 때마다 "지금 소스" 기준으로 새로 계산된다.
+    & node.exe (Join-Path $here 'build-integrity-manifest.js') $app
+    if ($LASTEXITCODE -ne 0) { Fail '변조 감지 지문 생성 실패(build-integrity-manifest.js)' }
 
     # 기본값(VWorld 키, 기본 관리자 계정)을 패키지에 내장한다 — defaults.local.env 는 git 에 올리지 않는 로컬 파일이다.
     # 없으면 처음 실행 때 직접 입력받는 패키지가 된다. 양식: defaults.env.example
-    $defLocal = Join-Path $here 'defaults.local.env'
     if (Test-Path $defLocal) {
         Copy-Item $defLocal (Join-Path $stage 'scripts\defaults.env') -Force
-        $dv = @{}
-        foreach ($line in [System.IO.File]::ReadAllLines($defLocal, [System.Text.Encoding]::UTF8)) { if ($line -match '^\s*([A-Z_]+)\s*=\s*(.*)$') { $dv[$Matches[1]] = $Matches[2].Trim() } }
         $keyShown = if ($dv['VWORLD_API_KEY']) { $dv['VWORLD_API_KEY'].Substring(0, [Math]::Min(8, $dv['VWORLD_API_KEY'].Length)) + '…(내장)' } else { '없음(처음 실행 때 입력)' }
         $adminShown = if ($dv['ADMIN_USER'] -and $dv['ADMIN_PASSWORD']) { "$($dv['ADMIN_USER']) (비밀번호 내장 — 처음 실행 때 묻지 않고 생성)" } else { '없음(처음 실행 때 입력)' }
         $cctvShown = if ($dv['ITS_CCTV_API_KEY']) { '내장' } else { '없음(CCTV 레이어가 비어 있음)' }

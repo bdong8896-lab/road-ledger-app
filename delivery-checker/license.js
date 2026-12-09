@@ -1,3 +1,5 @@
+// 본 프로그램(도로대장 납품 검수)은 저작권법의 보호를 받습니다. 소유권자의 사전 동의 없는 복제·배포·수정·역분석을 금지합니다.
+//
 // 검수 프로그램 접근 제한 — road-ledger-app 서버·DB와 완전히 분리된 독립 기능이다(서버도 인터넷도
 // 필요 없다). 받는 쪽 전체가 공유하는 활성화 코드 하나(license/set-code.js로 관리자가 정함)로 잠그고,
 // 한 번 맞히면 이 PC에서는 UNLOCK_DAYS일 동안 다시 묻지 않는다. 지나면 같은 활성화 코드로 다시 풀면 된다
@@ -9,7 +11,7 @@ const integrity = require('./license/integrity');   // 배포본 파일 변조 �
 
 const STATE_PATH = path.join(__dirname, 'license-state.json');
 const HASH_PATH = path.join(__dirname, 'license', 'code-hash.json');
-const UNLOCK_DAYS = 90;
+const UNLOCK_DAYS = 180;
 
 function loadState() { try { return JSON.parse(fs.readFileSync(STATE_PATH, 'utf8')); } catch (e) { return null; } }
 function saveState(state) { fs.writeFileSync(STATE_PATH, JSON.stringify(state, null, 2)); }

@@ -14,10 +14,13 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("도로대장 시스템")]
 [assembly: AssemblyDescription("도로대장 시스템 실행 프로그램")]
 [assembly: AssemblyProduct("도로대장 시스템 (Road Ledger System)")]
-[assembly: AssemblyCompany("")]
-[assembly: AssemblyCopyright("")]
+[assembly: AssemblyCompany("__LEGAL_OWNER__")]
+[assembly: AssemblyCopyright("__COPYRIGHT_NOTICE__")]
 [assembly: AssemblyVersion("1.0.0.0")]
 [assembly: AssemblyFileVersion("1.0.0.0")]
+// 배포본 추적용 숨은 식별자(워터마크) — build-package.ps1이 패키지마다 값을 채워 넣는다. 탐색기 "속성"
+// 일반 탭에는 안 보이고, .NET 어셈블리 메타데이터를 직접 읽어야 보인다(delivery-checker/launcher/Checker.cs와 동일한 방식).
+[assembly: AssemblyMetadata("BuildId", "__BUILD_ID__")]
 
 static class Program
 {

@@ -10,6 +10,16 @@ const pgSession = require('connect-pg-simple')(session);
 
 const config = require('./config');
 const pool = require('./db');
+
+// 배포본 변조 감지(lib/integrity.js) — 운영 서버(git 배포)에는 영향 없고, local-portable로
+// 통째로 복사해 배포한 패키지의 파일이 직접 수정됐을 때만 걸려서 서버가 시작되지 않는다.
+{
+    const integrityCheck = require('./lib/integrity').verify();
+    if (!integrityCheck.ok) {
+        console.error(`[integrity] 배포본 파일이 원본과 다릅니다(${integrityCheck.reason}${integrityCheck.file ? ': ' + integrityCheck.file : ''}) — 내려받은 패키지를 원본 그대로 다시 설치하세요. 서버를 시작하지 않습니다.`);
+        process.exit(1);
+    }
+}
 const { requireAuth } = require('./middleware/requireAuth');
 const { gzipStatic, gzipJson } = require('./lib/gzip');
 const { tuneSessionStore } = require('./lib/sessionTuning');
