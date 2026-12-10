@@ -318,10 +318,9 @@ let measureTooltips = []; // 완료된 측정마다 지도 위에 남는 라벨(
 let routeBlinkTimer = null; // 데이터보기에서 노선을 선택하면 지도 위 강조선이 깜빡이도록 하는 타이머
 let routeBlinkTimeout = null; // 깜빡임을 5초 후 자동으로 멈추는 타이머
 let cadastralLineVisible = false; // 지적선 체크박스 기본값: 꺼짐(투명)
-// 지도에 표시할 시설물 종류 라벨 집합. 기본은 전부 숨김(빈 집합) — 도로대장
-// 트리의 "구간 전체 시설물" 눈 아이콘이나 시설물 패널의 종류별 눈 아이콘으로
-// 켠 종류만 여기 들어간다(구간과 무관하게 종류 단위로 유지되는 필터).
-let visibleFacilityLabels = new Set();
+// 지도에 표시할 시설물. 기본은 전부 숨김 — 도로대장 트리의 구간별 아이콘이나 시설물 패널의 종류별 눈 아이콘으로
+// 켠 것만 들어간다. 켠 상태는 구간(호선)마다 따로라, 다른 구간을 골라도 따라 켜지지 않는다.
+const shownFacilityTypes = new Map(); // 구간(또는 호선 전체) 키 -> 지도에 켠 시설물 종류 Set
 
 // 국가교통정보도(도로, lt_l_moctlink)를 도로등급(road_rank 101~107)별로 켜고
 // 끌 수 있게 하는 필터 — 기본은 전부 켜짐(기존 동작과 동일). 알려진 7개
@@ -675,13 +674,8 @@ function initMap() {
     sectionFacilityLayer = new ol.layer.Vector({
         source: new ol.source.Vector(),
         style: (feature) => {
-            const label = feature.get('label');
-            if (!visibleFacilityLabels.has(label)) return undefined;
-            // 종류(라벨) 필터를 통과해도, 이 피처가 속한 구간이 그 그룹(주요시설물/
-            // 부대시설)을 따로 꺼뒀으면(구간별 아이콘) 숨긴다 — facilityLabelGroupMap/
-            // sectionFacilityHiddenGroups 정의는 아래쪽(FACILITY_GROUPS 근처) 참고.
-            const group = facilityLabelGroupMap.get(label);
-            if (group && sectionFacilityHiddenGroups.has(facilityGroupKey(feature.get('sectionRdid'), group))) return undefined;
+            // 그 구간(또는 호선)에서 켠 종류만 그린다 — 다른 구간에서 켠 것은 영향이 없다.
+            if (!isFacilityShown(feature.get('sectionRdid'), feature.get('label'))) return undefined;
             const color = facilityColor(feature.get('label'));
             const type = feature.getGeometry().getType();
             if (type === 'Point' || type === 'MultiPoint') {
@@ -5700,10 +5694,10 @@ function buildTreeLeaf(label, sectionInfo) {
             toggle.className = `tree-facility-toggle ${className}`;
             toggle.innerHTML = `<i class="${icon}"></i>`;
             toggle.dataset.group = name;
-            paintFacilityGroupToggle(toggle, name, sectionFacilityActiveGroups.has(facilityGroupKey(facilitySectionKey(sectionInfo), name)));
+            paintFacilityGroupToggle(toggle, name, isFacilityGroupShown(facilitySectionKey(sectionInfo), name));
             toggle.addEventListener('click', (e) => {
                 e.stopPropagation();
-                const nowActive = sectionFacilityActiveGroups.has(facilityGroupKey(facilitySectionKey(sectionInfo), name));
+                const nowActive = isFacilityGroupShown(facilitySectionKey(sectionInfo), name);
                 setSectionFacilityGroupActive(sectionInfo, name, !nowActive, toggle);
             });
             toggleGroup.appendChild(toggle);
@@ -5759,22 +5753,21 @@ FACILITY_GROUPS.forEach(({ group }) => {
     facilityGroupTypeList(group).forEach((label) => facilityLabelGroupMap.set(label, group));
 });
 
-// "구간 rdid::그룹명" 조합이 이 안에 있으면 그 구간의 그 그룹은 지도에서 숨김
-// 상태다(sectionFacilityLayer 스타일 함수가 검사). visibleFacilityLabels(종류
-// 단위 전역 필터)만으로는 "같은 종류를 다른 구간이 아직 켜둔 경우, 이 구간
-// 하나만 끌" 방법이 없어서(버그: 여러 구간을 연달아 선택하면 주요시설물이
-// 계속 자동으로 켜지고, 그중 하나만 꺼도 다른 구간이 여전히 그 종류를 쓰고
-// 있으니 지도에서 안 사라졌다) 구간별 예외를 별도로 둔다. 이 Set에 있다고
-// 해서 데이터(피처)를 지우지는 않는다 — 표시만 가린다. 그래야 나중에 다시
-// 켤 때 재요청 없이 즉시 다시 보인다.
-const sectionFacilityHiddenGroups = new Set();
-// 반대로 "이 구간의 이 그룹은 지도에 켜 둔 상태"를 기록한다. 트리 리프의 아이콘 상태는 이 Set에서 그려서,
-// 트리가 다시 그려지거나(loadLedgerTree) 검색으로 구간을 골라 리프 아이콘을 못 찾는 경우에도
-// 아이콘이 지도의 실제 상태와 어긋나지 않는다(예전엔 아이콘 클래스만 믿어서, 트리를 다시 그린 뒤
-// 눌러도 "끄기"가 아니라 "켜기"로 처리돼 지도에서 안 꺼졌다).
-const sectionFacilityActiveGroups = new Set();
-function facilityGroupKey(sectionKey, groupName) {
-    return `${sectionKey}::${groupName}`;
+// 지도에 켠 시설물은 "구간(또는 호선 전체) 키 -> 종류 Set"(shownFacilityTypes)으로만 기억한다.
+// 예전엔 종류를 전역으로 켜서, 한 곳에서 켠 뒤 다른 호선을 고를 때마다 그 호선의 시설물도 따라 켜져
+// 결국 모든 호선의 시설물이 지도에 쌓였다. 꺼도 받아 둔 데이터(피처)는 지우지 않아 다시 켜면 바로 보인다.
+function isFacilityShown(sectionKey, label) {
+    const shown = shownFacilityTypes.get(sectionKey);
+    return !!shown && shown.has(label);
+}
+function setFacilityShown(sectionKey, labels, on) {
+    const shown = shownFacilityTypes.get(sectionKey) || new Set();
+    labels.forEach((label) => { if (on) shown.add(label); else shown.delete(label); });
+    if (shown.size) shownFacilityTypes.set(sectionKey, shown); else shownFacilityTypes.delete(sectionKey);
+}
+// 트리 리프의 그룹 아이콘은 그 그룹의 종류가 하나라도 켜져 있으면 "켜짐"이다.
+function isFacilityGroupShown(sectionKey, groupName) {
+    return facilityGroupTypeList(groupName).some((label) => isFacilityShown(sectionKey, label));
 }
 // 트리 리프의 시설물 그룹 아이콘 하나의 겉모습을 상태에 맞춘다.
 function paintFacilityGroupToggle(toggleBtn, groupName, active) {
@@ -5790,34 +5783,13 @@ function syncFacilityGroupToggle(sectionKey, groupName, active) {
 
 // 구간 하나의 시설물 그룹(주요시설물/부대시설) 하나를 지도에 켜거나 끈다.
 function setSectionFacilityGroupActive(section, groupName, active, toggleBtn) {
-    const types = facilityGroupTypeList(groupName);
     const key = facilitySectionKey(section);
-    const groupKey = facilityGroupKey(key, groupName);
-    if (active) sectionFacilityActiveGroups.add(groupKey); else sectionFacilityActiveGroups.delete(groupKey);
-    if (active) {
-        sectionFacilityHiddenGroups.delete(groupKey);
-        types.forEach((label) => visibleFacilityLabels.add(label));
-        ensureSectionFacilityLoaded(section).then(() => sectionFacilityLayer.changed());
-    } else {
-        sectionFacilityHiddenGroups.add(groupKey);
-        // 이 종류를 실제로(숨기지 않고) 보여주는 구간이 이제 하나도 없으면
-        // 전역 필터/시설물 패널 표시에서도 지운다 — 있으면 그대로 둔다(다른
-        // 구간의 표시나 패널의 개별 눈 아이콘 상태를 건드리지 않기 위함).
-        const source = sectionFacilityLayer.getSource();
-        types.forEach((label) => {
-            const stillVisible = source.getFeatures().some((f) => (
-                f.get('label') === label
-                && !sectionFacilityHiddenGroups.has(facilityGroupKey(f.get('sectionRdid'), groupName))
-            ));
-            if (!stillVisible) visibleFacilityLabels.delete(label);
-        });
-        sectionFacilityLayer.changed();
-    }
+    setFacilityShown(key, facilityGroupTypeList(groupName), active);
+    if (active) ensureSectionFacilityLoaded(section).then(() => sectionFacilityLayer.changed());
+    else sectionFacilityLayer.changed();
     if (toggleBtn) paintFacilityGroupToggle(toggleBtn, groupName, active);
     syncFacilityGroupToggle(key, groupName, active);
-    // 시설물 탭이 지금 이 구간(또는 다른 구간)을 보여주고 있다면, 방금 바뀐
-    // visibleFacilityLabels를 기준으로 개별 눈 아이콘들을 다시 그려서 실제
-    // 지도 표시 상태와 항상 일치하게 만든다.
+    // 시설물 탭의 개별 눈 아이콘들도 지금 상태로 다시 그린다.
     if (typeof renderRouteFacilityTree === 'function') renderRouteFacilityTree(currentRouteFacilityCounts);
 }
 
@@ -5844,41 +5816,20 @@ function buildFacilityLeaf(name, count) {
             visToggle.title = visible ? `지도에서 ${name} 숨기기` : `지도에 ${name} 표시`;
             visToggle.classList.toggle('hidden-state', !visible);
         };
-        // 지금 보고 있는 구간에서 이 종류가 실제로 지도에 보이는지: 전역 필터에 있고, 이 구간의 그룹을 따로 꺼 두지 않았을 때.
-        const shownOnMap = () => {
-            if (!visibleFacilityLabels.has(name)) return false;
-            const group = facilityLabelGroupMap.get(name);
-            return !(currentRoute && group && sectionFacilityHiddenGroups.has(facilityGroupKey(facilitySectionKey(currentRoute), group)));
-        };
+        // 지금 보고 있는 구간(또는 호선)에서 이 종류를 켰는지
+        const shownOnMap = () => !!currentRoute && isFacilityShown(facilitySectionKey(currentRoute), name);
         setToggleState(shownOnMap());
         visToggle.addEventListener('click', async (e) => {
             e.stopPropagation();
+            if (!currentRoute) return;
+            const route = currentRoute;
+            const key = facilitySectionKey(route);
             const nowVisible = !shownOnMap();
-            if (nowVisible) {
-                visibleFacilityLabels.add(name);
-                // 이 구간의 그룹이 꺼져 있었다면 지도에 안 나타나므로 같이 켠다(구간 리프의 그룹 아이콘도 맞춘다).
-                const group = facilityLabelGroupMap.get(name);
-                if (currentRoute && group) {
-                    const gk = facilityGroupKey(facilitySectionKey(currentRoute), group);
-                    if (sectionFacilityHiddenGroups.delete(gk) || !sectionFacilityActiveGroups.has(gk)) {
-                        sectionFacilityActiveGroups.add(gk);
-                        syncFacilityGroupToggle(facilitySectionKey(currentRoute), group, true);
-                    }
-                }
-            } else {
-                visibleFacilityLabels.delete(name);
-                // 이 그룹의 종류가 하나도 안 남았으면 구간 리프의 그룹 아이콘도 "꺼짐"으로 맞춘다
-                // (아니면 아이콘은 켜져 있는데 지도엔 아무것도 없어, 누르면 한 번 더 눌러야 켜진다).
-                const group = facilityLabelGroupMap.get(name);
-                if (group && !facilityGroupTypeList(group).some((l) => visibleFacilityLabels.has(l))) {
-                    [...sectionFacilityActiveGroups].filter((k) => k.endsWith('::' + group)).forEach((k) => {
-                        sectionFacilityActiveGroups.delete(k);
-                        syncFacilityGroupToggle(k.slice(0, -(group.length + 2)), group, false);
-                    });
-                }
-            }
+            setFacilityShown(key, [name], nowVisible);
+            const group = facilityLabelGroupMap.get(name);
+            if (group) syncFacilityGroupToggle(key, group, isFacilityGroupShown(key, group));
             setToggleState(nowVisible);
-            if (nowVisible && currentRoute) await ensureSectionFacilityLoaded(currentRoute);
+            if (nowVisible) await ensureSectionFacilityLoaded(route);
             sectionFacilityLayer.changed();
         });
         labelEl.appendChild(visToggle);
@@ -5911,12 +5862,6 @@ function renderRouteFacilityTree(counts) {
         });
         container.appendChild(groupNode.node);
     });
-
-    // 이미 전역으로 켜둔 종류가 있으면(다른 구간에서 켰던 것) 지금 보고 있는
-    // 구간으로도 그 데이터를 받아와서 지도에 이어서 표시한다.
-    if (visibleFacilityLabels.size > 0 && currentRoute) {
-        ensureSectionFacilityLoaded(currentRoute).then(() => sectionFacilityLayer.changed());
-    }
 }
 
 function initRouteFacilitySection() {
@@ -6243,7 +6188,7 @@ function clearSectionFacilityGeoms(rdid) {
 
 // 이미 이 구간(또는 호선 전체)의 마커가 로드돼 있으면 다시 불러오지 않는다 —
 // 시설물 패널에서 종류 하나만 켜도 그 구간의 전체 시설물 데이터는 한 번만
-// 받아오고, 화면에 어떤 종류를 보여줄지는 visibleFacilityLabels가 결정한다.
+// 받아오고, 화면에 어떤 종류를 보여줄지는 shownFacilityTypes가 결정한다.
 async function ensureSectionFacilityLoaded(section) {
     const key = facilitySectionKey(section);
     const alreadyLoaded = sectionFacilityLayer.getSource().getFeatures().some((f) => f.get('sectionRdid') === key);
