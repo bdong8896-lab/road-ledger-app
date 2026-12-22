@@ -29,7 +29,7 @@ function collectCandidates({ packageSections, dbSections, extractDir }) {
     const keyOf = (routeNo, sect) => `${normRoute(routeNo)}|${String(sect).padStart(3, '0')}`;
     for (const s of dbSections || []) {
         map.set(keyOf(s.routeNo, s.sect), {
-            routeNo: String(s.routeNo), sect: String(s.sect).padStart(3, '0'), name: s.name || '', alias: null, source: 'db',
+            routeNo: String(s.routeNo), sect: String(s.sect).padStart(3, '0'), name: s.name || '', alias: s.alias || null, source: 'db',
         });
     }
     for (const s of packageSections || []) {
@@ -155,10 +155,27 @@ async function candidatesFromParsed(parsed, extractDir, sigunguCode) {
     try {
         const pool = require('../db');
         const { rows } = await pool.query(
-            `SELECT route_no, sect, route_name FROM road_sections WHERE ($1::text IS NULL OR sigungu_code IS NULL OR sigungu_code = $1)`,
+            `SELECT route_no, sect, route_name, delivery_code FROM road_sections WHERE ($1::text IS NULL OR sigungu_code IS NULL OR sigungu_code = $1)`,
             [sigunguCode || null]
         );
-        dbSections = rows.map((r) => ({ routeNo: r.route_no, sect: r.sect, name: r.route_name }));
+        // 서버에는 읍면/폴더 이름이 저장돼 있지 않으므로, 일괄등록 이력(되돌리지 않은 것)에 남은
+        // "관리번호 → 올릴 때의 폴더 이름(예: 양감0102)"을 별칭으로 쓴다. 새 컬럼 없이 읍면 자동 매칭이 된다.
+        const aliasByCode = new Map();
+        try {
+            const hist = await pool.query(
+                `SELECT source_label, detail FROM bulk_import_batches WHERE status = 'applied' AND undone_at IS NULL ORDER BY id ASC`
+            );
+            for (const h of hist.rows) {
+                const label = String(h.source_label || '').trim();
+                if (!label || /^\d+$/.test(label)) continue;
+                for (const r of (h.detail && h.detail.routes) || []) {
+                    if (r && r.ok && r.code) aliasByCode.set(String(r.code), label);
+                }
+            }
+        } catch (e) { /* 이력 테이블이 없으면 별칭 없이 진행 */ }
+        dbSections = rows.map((r) => ({
+            routeNo: r.route_no, sect: r.sect, name: r.route_name, alias: aliasByCode.get(String(r.delivery_code || '')) || null,
+        }));
     } catch (e) {
         console.error('[looseDrawingPlan] 서버 구간 목록을 읽지 못했습니다:', e.message);
     }
