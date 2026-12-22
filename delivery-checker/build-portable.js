@@ -36,7 +36,7 @@ const COPYRIGHT_NOTICE = LEGAL_OWNER
 
 // 검수에 실제로 쓰는 서버 코드(server/lib)와 그 DB 파일 — 서버와 같은 코드를 그대로 복사한다.
 const LIB_FILES = [
-    'bulkImportParse.js', 'dbfParser.js', 'shpParser.js', 'crsRegistry.js', 'bulkImportSectors.js',
+    'bulkImportParse.js', 'dbfParser.js', 'shpParser.js', 'crsRegistry.js', 'bulkImportSectors.js', 'sigunguExtents.json', // 좌표값 위치 검사에 쓰는 시군구 범위
     'bulkImportAttachments.js', 'bulkImportRank.js', 'routeFileNaming.js', 'zipOpen.js', 'govLayerMap.js', 'schemaLabels.js',
     'govCodebook.js', 'codeAliases.js', // V-1 코드표 대조
     'govLayerGeom.js', // 도형 종류(점/선/면) 점검
