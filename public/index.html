@@ -711,6 +711,7 @@
                 </div>
                 <div id="datamgmt-routes-pane">
                     <div id="datamgmt-notice"><i class="fa-solid fa-circle-info"></i> 노선을 삭제하면 그 노선의 모든 구간과 시설물, 첨부 파일, 도면, 500m 조각이 <b>삭제 휴지통</b>으로 옮겨져 <span class="datamgmt-days">30</span>일 동안 보관됩니다. 그 안에는 '삭제 휴지통' 탭에서 복원할 수 있고, 기간이 지나면 완전히 지워집니다.</div>
+                    <div class="dm-toolbar"><button type="button" id="datamgmt-selall-btn" class="dm-selall-btn"><i class="fa-regular fa-square-check"></i> <span>전체 선택</span></button></div>
                     <div id="datamgmt-list"></div>
                     <div id="datamgmt-footer">
                         <span id="datamgmt-selected-info">선택된 노선 없음</span>
@@ -719,7 +720,15 @@
                 </div>
                 <div id="datamgmt-trash-pane" style="display:none;">
                     <div id="datamgmt-trash-notice"><i class="fa-solid fa-circle-info"></i> 삭제한 구간은 <span class="datamgmt-days">30</span>일 동안 여기에 보관됩니다. 복원하면 시설물·도면·첨부 파일까지 삭제 전 상태로 돌아옵니다. '비우기'는 보관 기간 전에 지금 바로 완전히 지우는 것이며 되돌릴 수 없습니다.</div>
+                    <div class="dm-toolbar"><button type="button" id="datamgmt-trash-selall-btn" class="dm-selall-btn"><i class="fa-regular fa-square-check"></i> <span>전체 선택</span></button></div>
                     <div id="datamgmt-trash-list"></div>
+                    <div id="datamgmt-trash-footer">
+                        <span id="datamgmt-trash-selected-info">선택된 항목 없음</span>
+                        <span class="dm-footer-btns">
+                            <button type="button" id="datamgmt-trash-restore-btn" disabled><i class="fa-solid fa-rotate-left"></i> 선택 복원</button>
+                            <button type="button" id="datamgmt-trash-purge-btn" disabled><i class="fa-solid fa-trash"></i> 선택 비우기</button>
+                        </span>
+                    </div>
                 </div>
             </section>
 

@@ -3517,6 +3517,10 @@ function initAdminConsole() {
     document.getElementById('quality-refresh-btn').addEventListener('click', loadQualitySummary);
     document.getElementById('importhistory-refresh-btn').addEventListener('click', loadImportHistory);
     document.getElementById('datamgmt-delete-btn').addEventListener('click', deleteSelectedRoutes);
+    document.getElementById('datamgmt-selall-btn').addEventListener('click', toggleSelectAllRoutes);
+    document.getElementById('datamgmt-trash-selall-btn').addEventListener('click', toggleSelectAllTrash);
+    document.getElementById('datamgmt-trash-restore-btn').addEventListener('click', restoreSelectedTrash);
+    document.getElementById('datamgmt-trash-purge-btn').addEventListener('click', purgeSelectedTrash);
 
     const pw = document.getElementById('reauth-password');
     document.getElementById('reauth-submit').addEventListener('click', submitReauth);
@@ -4215,6 +4219,25 @@ function updateDataMgmtFooter() {
     document.getElementById('datamgmt-selected-info').textContent = picked.length
         ? `노선 ${picked.length}개(구간 ${sections}개) 선택` : '선택된 노선 없음';
     document.getElementById('datamgmt-delete-btn').disabled = !picked.length;
+    setSelAllBtn('datamgmt-selall-btn', dataMgmtRoutes.length, picked.length);
+}
+
+// "전체 선택" 버튼: 전부 선택돼 있으면 "전체 선택 해제"로 바뀌고, 한 번 더 누르면 모두 해제한다.
+function setSelAllBtn(id, total, picked) {
+    const btn = document.getElementById(id);
+    if (!btn) return;
+    const all = total > 0 && picked === total;
+    btn.disabled = total === 0;
+    btn.classList.toggle('active', all);
+    btn.querySelector('span').textContent = all ? '전체 선택 해제' : '전체 선택';
+    btn.querySelector('i').className = all ? 'fa-solid fa-square-check' : 'fa-regular fa-square-check';
+}
+
+function toggleSelectAllRoutes() {
+    const keys = dataMgmtRoutes.map(dataMgmtKey);
+    const allSelected = keys.length > 0 && keys.every((k) => dataMgmtSelected.has(k));
+    if (allSelected) dataMgmtSelected.clear(); else keys.forEach((k) => dataMgmtSelected.add(k));
+    renderDataMgmtList();
 }
 
 function renderDataMgmtList() {
@@ -4429,6 +4452,82 @@ function renderChecksResult(r) {
 
 // ---------- 삭제 휴지통 ----------
 let trashDays = 30;
+let trashItems = [];
+const trashSelected = new Set(); // 선택한 휴지통 항목의 id(문자열)
+
+function trashItemName(it) {
+    return [it.road_rank_name, it.route_no, it.route_name].filter(Boolean).join(' ') + (it.sect ? ` · ${it.sect}구간` : '');
+}
+
+function updateTrashFooter() {
+    const picked = trashItems.filter((it) => trashSelected.has(String(it.id)));
+    document.getElementById('datamgmt-trash-selected-info').textContent = picked.length ? `${picked.length}개 선택` : '선택된 항목 없음';
+    document.getElementById('datamgmt-trash-restore-btn').disabled = !picked.length;
+    document.getElementById('datamgmt-trash-purge-btn').disabled = !picked.length;
+    setSelAllBtn('datamgmt-trash-selall-btn', trashItems.length, picked.length);
+}
+
+function toggleSelectAllTrash() {
+    const allSelected = trashItems.length > 0 && trashItems.every((it) => trashSelected.has(String(it.id)));
+    if (allSelected) trashSelected.clear(); else trashItems.forEach((it) => trashSelected.add(String(it.id)));
+    document.querySelectorAll('#datamgmt-trash-list .tr-row').forEach((row, i) => {
+        const on = trashItems[i] && trashSelected.has(String(trashItems[i].id));
+        row.classList.toggle('selected', !!on);
+        const cb = row.querySelector('.tr-check');
+        if (cb) cb.checked = !!on;
+    });
+    updateTrashFooter();
+}
+
+async function restoreSelectedTrash() {
+    const picked = trashItems.filter((it) => trashSelected.has(String(it.id)));
+    if (!picked.length) return;
+    const ok = picked.filter((it) => !it.rdid_in_use);
+    const blocked = picked.length - ok.length;
+    if (!ok.length) { uiAlert('선택한 항목은 같은 구간번호가 다시 등록돼 있어 복원할 수 없습니다.'); return; }
+    if (!await uiConfirm(`선택한 ${ok.length}개를 삭제 전 상태로 복원하시겠습니까?${blocked ? `\n(같은 구간번호가 다시 등록돼 있는 ${blocked}개는 건너뜁니다.)` : ''}`)) return;
+    let done = 0, rows = 0, missing = 0;
+    const failed = [];
+    for (const it of ok) {
+        try {
+            const res = await adminFetch(`/api/admin/sections/trash/${it.id}/restore`, { method: 'POST' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || '복원 실패');
+            done++; rows += data.restoredRows || 0; missing += data.missingFiles || 0;
+            trashSelected.delete(String(it.id));
+        } catch (e) { failed.push(`  · ${trashItemName(it)}: ${e.message || '복원 실패'}`); }
+    }
+    let msg = `${done}개를 복원했습니다 (${rows.toLocaleString()}건).`;
+    if (missing) msg += `\n파일 ${missing}개는 보관 폴더에서 찾지 못해 복원되지 않았습니다.`;
+    if (blocked) msg += `\n같은 구간번호가 다시 등록돼 있는 ${blocked}개는 건너뛰었습니다.`;
+    if (failed.length) msg += `\n복원하지 못한 항목 ${failed.length}개:\n${failed.slice(0, 5).join('\n')}`;
+    uiAlert(msg);
+    loadLedgerTree();
+    loadTrashList();
+    loadDataMgmtList();
+}
+
+async function purgeSelectedTrash() {
+    const picked = trashItems.filter((it) => trashSelected.has(String(it.id)));
+    if (!picked.length) return;
+    const names = picked.slice(0, 8).map((it) => `  · ${trashItemName(it)}`);
+    if (picked.length > 8) names.push(`  … 외 ${picked.length - 8}개`);
+    const typed = await uiPrompt(`선택한 ${picked.length}개를 휴지통에서 지금 완전히 지웁니다. 이후에는 복원할 수 없습니다.\n\n${names.join('\n')}\n\n계속하려면 "삭제"를 입력하세요.`);
+    if (typed === null) return;
+    if (typed.trim() !== '삭제') { uiAlert('"삭제"를 정확히 입력해야 지워집니다. 취소했습니다.'); return; }
+    let done = 0;
+    const failed = [];
+    for (const it of picked) {
+        try {
+            const res = await adminFetch(`/api/admin/sections/trash/${it.id}`, { method: 'DELETE' });
+            const data = await res.json();
+            if (!res.ok) throw new Error(data.error || '삭제 실패');
+            done++; trashSelected.delete(String(it.id));
+        } catch (e) { failed.push(`  · ${trashItemName(it)}: ${e.message || '삭제 실패'}`); }
+    }
+    uiAlert(`${done}개를 완전히 지웠습니다.${failed.length ? `\n지우지 못한 항목 ${failed.length}개:\n${failed.slice(0, 5).join('\n')}` : ''}`);
+    loadTrashList();
+}
 
 function setDataMgmtMode(mode) {
     document.querySelectorAll('.dm-mode-btn').forEach((b) => b.classList.toggle('active', b.dataset.dm === mode));
@@ -4458,22 +4557,34 @@ async function loadTrashList() {
     document.querySelectorAll('.datamgmt-days').forEach((el) => { el.textContent = trashDays; });
     const items = data.items || [];
     countEl.textContent = items.length ? `(${items.length})` : '';
+    trashItems = data.ready ? items : [];
+    // 목록에서 사라진 항목은 선택에서도 뺀다
+    const ids = new Set(trashItems.map((it) => String(it.id)));
+    [...trashSelected].forEach((id) => { if (!ids.has(id)) trashSelected.delete(id); });
+    updateTrashFooter();
     if (!data.ready) { listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.8rem;padding:8px;">서버에 db/schema.sql(삭제 휴지통 테이블)이 아직 적용되지 않았습니다.</div>'; return; }
     if (!items.length) { listEl.innerHTML = '<div style="color:var(--text-muted);font-size:0.8rem;padding:8px;">휴지통이 비어 있습니다.</div>'; return; }
     listEl.innerHTML = '';
     items.forEach((it) => {
         const row = document.createElement('div');
-        row.className = 'tr-row';
+        const picked = trashSelected.has(String(it.id));
+        row.className = 'tr-row' + (picked ? ' selected' : '');
         const counts = it.counts || {};
         const facility = Object.entries(counts).filter(([k]) => k.startsWith('gov_')).reduce((n, [, v]) => n + v, 0);
         const name = [it.road_rank_name, it.route_no, it.route_name].filter(Boolean).join(' ') + (it.sect ? ` · ${it.sect}구간` : '');
         row.innerHTML = `
+            <input type="checkbox" class="tr-check" ${picked ? 'checked' : ''} title="선택">
             <div class="tr-main">
                 <div class="tr-name">${escapeHtml(name)}</div>
                 <div class="tr-meta">${fmtDateTimeKo(it.deleted_at)} 삭제 · ${escapeHtml(it.username || '알 수 없음')} · 시설물 ${facility.toLocaleString()}건 · 도면 ${(counts.route_files || 0).toLocaleString()}건 · 파일 ${fmtBytes(Number(it.file_bytes) || 0)} · ${fmtTrashRemain(it.expires_at)}${it.rdid_in_use ? ' · <span class="tr-warn">같은 구간번호가 다시 등록돼 있어 복원 불가</span>' : ''}</div>
             </div>
             <button type="button" class="tr-restore"${it.rdid_in_use ? ' disabled' : ''}>복원</button>
             <button type="button" class="tr-purge" title="지금 바로 완전히 지웁니다(되돌릴 수 없음)">비우기</button>`;
+        row.querySelector('.tr-check').addEventListener('change', (e) => {
+            if (e.target.checked) trashSelected.add(String(it.id)); else trashSelected.delete(String(it.id));
+            row.classList.toggle('selected', e.target.checked);
+            updateTrashFooter();
+        });
         row.querySelector('.tr-restore').addEventListener('click', () => restoreTrashItem(it, name));
         row.querySelector('.tr-purge').addEventListener('click', () => purgeTrashItem(it, name));
         listEl.appendChild(row);
