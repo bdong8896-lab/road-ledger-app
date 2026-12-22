@@ -266,6 +266,7 @@ function render(r) {
         <thead><tr><th>코드</th><th>레이어</th><th class="num">신규</th><th class="num">삭제</th><th>좌표계</th><th>도형</th><th class="num">필수값 빈칸</th><th>확인 사항</th></tr></thead><tbody>`;
     for (const l of r.layers) {
         const crsChip = !l.hasShp ? '<span class="chip gray">속성만</span>'
+            : l.posIssue ? `<span class="chip err" title="좌표값이 .prj와 다른 좌표계 값입니다">${esc(l.epsg)} ≠ 좌표값 ${esc(l.posIssue.actualEpsg || '판별 불가')} (${fmt(l.posIssue.files)}개)</span>`
             : l.epsg === r.krris.requiredEpsg ? `<span class="chip ok">${esc(l.epsg)}</span>`
             : `<span class="chip warn">${esc(l.epsg || l.crsLabel)}</span>`;
         const chips = [];
@@ -287,7 +288,7 @@ function render(r) {
     html += `<div><b>C-1 좌표계</b> — 제출 기준 ${esc(r.krris.requiredEpsg)}: ${c1.length ? `<span class="chip warn">${c1.length}개 레이어 불일치</span>` : '<span class="chip ok">모두 일치</span>'}</div>`;
     if (c1.length) {
         html += `<div class="scroll"><table style="margin-top:6px"><thead><tr><th>레이어</th><th>상태</th></tr></thead><tbody>${c1.map((c) =>
-            `<tr><td>${esc(c.code)} ${esc(c.koreanName)}</td><td>${c.status === 'mismatch' ? `${esc(c.label)} (${esc(c.epsg)})` : c.status === 'no-prj' ? '.prj 파일 없음' : '인식할 수 없는 좌표계'}</td></tr>`).join('')}</tbody></table></div>`;
+            `<tr><td>${esc(c.code)} ${esc(c.koreanName)}</td><td>${c.status === 'mismatch' ? `${esc(c.label)} (${esc(c.epsg)})` : c.status === 'position' ? `<b>좌표값 어긋남</b> — .prj는 ${esc(c.epsg)}인데 실제 값은 ${c.actualEpsg ? `${esc(c.actualEpsg)} (${esc(c.actualLabel)})` : '어느 좌표계로도 맞지 않음'} · 파일 ${fmt(c.fileCount)}개` : c.status === 'no-prj' ? '.prj 파일 없음' : '인식할 수 없는 좌표계'}</td></tr>`).join('')}</tbody></table></div>`;
     }
     html += `<div style="margin-top:10px"><b>M-1 필수항목 빈 값</b>: ${r.krris.nnTotal ? `<span class="chip warn">${fmt(r.krris.nnTotal)}건</span>` : '<span class="chip ok">없음</span>'}</div>`;
     const m1 = r.defects.filter((d) => d.check.startsWith('M-1'));

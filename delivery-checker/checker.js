@@ -134,6 +134,7 @@ async function inspect(inputPath, onStep = () => {}) {
             epsg: l.crs && l.crs.matched ? l.crs.epsg : null,
             crsLabel: l.crs ? (l.crs.matched ? l.crs.label : '인식 못함') : (l.hasShp ? '.prj 없음' : '-'),
             geomType: l.geomType || null, hasShp: l.hasShp,
+            posIssue: l.posIssues && l.posIssues.length ? { files: l.posIssues.length, actualEpsg: l.posIssues[0].actualEpsg } : null,
             extraFields: l.fieldMatch.extraInDbf, missingFields: l.fieldMatch.missingInDbf, missingRequired: l.fieldMatch.missingRequired,
             skippedWrongSchema: l.skippedWrongSchema || 0,
             nnCount: l.nnDefects.length,
@@ -157,7 +158,13 @@ async function inspect(inputPath, onStep = () => {}) {
         });
         const nullDefects = defects.filter((d) => d.detail.startsWith('값 없음(숫자)')).length;
         if (nullDefects) errors.push(`필수 숫자 항목이 비어 등록되지 않는 레코드 ${nullDefects}건`);
-        if (parsed.krris.crs.length) warns.push(`좌표계가 EPSG:5179가 아닌 레이어 ${parsed.krris.crs.length}개 (KRRIS 제출 기준 미충족)`);
+        const crsPos = parsed.krris.crs.filter((c) => c.status === 'position');
+        if (crsPos.length) {
+            const actual = [...new Set(crsPos.map((c) => c.actualEpsg || '판별 불가'))].join(', ');
+            errors.push(`.prj는 맞게 적혀 있는데 SHP 안의 좌표값이 그 좌표계 값이 아닌 레이어 ${crsPos.length}개 (실제 좌표계: ${actual}) — 파일 ${crsPos.reduce((s, c) => s + c.fileCount, 0)}개. 이대로 제출하면 위치가 어긋나 반려됩니다. EPSG:5179로 변환해 다시 저장하세요`);
+        }
+        const crsOther = parsed.krris.crs.filter((c) => c.status !== 'position');
+        if (crsOther.length) warns.push(`좌표계가 EPSG:5179가 아닌 레이어 ${crsOther.length}개 (KRRIS 제출 기준 미충족)`);
         const emptyDefects = defects.filter((d) => d.check.startsWith('M-1') && d.detail === '빈 값').length;
         if (emptyDefects) warns.push(`필수 항목 빈 값 ${emptyDefects}건 (KRRIS에서 결함으로 지적됨)`);
         if (parsed.krris.codesTotal) warns.push(`코드표에 없는 코드 값 ${parsed.krris.codesTotal}건 (V-1 — 등록은 되지만 원본 확인 필요)`);

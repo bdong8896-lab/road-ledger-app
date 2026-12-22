@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { parseDbf } = require('./dbfParser');
 const { parseShp } = require('./shpParser');
-const { detectCrs, reprojectGeometry } = require('./crsRegistry');
+const { detectCrs, reprojectGeometry, checkCoordinatePosition, shpHeaderBbox } = require('./crsRegistry');
 
 // extractDir 이하 어디에 있든 이름이 500SHP(대소문자 무관)인 폴더를 전부 찾는다.
 function findSectorShpDirs(extractDir) {
@@ -80,9 +80,28 @@ function fieldValue(rec, name) {
 // extractDir 밑의 모든 500SHP 폴더에서 .shp+.dbf(+.prj) 쌍을 찾아 파싱한다.
 // 개별 파일/레코드 실패는 전체를 막지 않고 warnings에 쌓기만 한다(다른
 // 500SHP 파일이나 국토부 레이어 파싱에는 영향 없음).
+// 납품 폴더(관리번호 15~16자리) 이름의 앞 5자리 = 관리기관(시군구) 코드. 위치 검사의 기준 지역을 찾는 데 쓴다.
+function guessAgencyCode(extractDir) {
+    const walk = (dir, depth) => {
+        let entries;
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return null; }
+        for (const e of entries) {
+            if (e.isDirectory() && /^\d{15,16}$/.test(e.name)) return e.name.slice(0, 5);
+        }
+        if (depth >= 3) return null;
+        for (const e of entries) {
+            if (e.isDirectory()) { const r = walk(path.join(dir, e.name), depth + 1); if (r) return r; }
+        }
+        return null;
+    };
+    return walk(extractDir, 0);
+}
+
 function parseSectorShpFiles(extractDir) {
     const records = [];
     const warnings = [];
+    const positionIssues = [];
+    let agency;
 
     for (const [dir, shpFiles] of findSectorShpFiles(extractDir)) {
         const files = fs.readdirSync(dir);
@@ -120,6 +139,22 @@ function parseSectorShpFiles(extractDir) {
                 warnings.push(`${shpFile}: 좌표계를 인식할 수 없어 건너뜁니다(.prj 확인 필요).`);
                 continue;
             }
+            // 좌표값 위치 검사 — .prj 선언과 실제 좌표값이 다르면(좌표계 정의만 바꾸고 변환 안 한 파일 등) 추정한 좌표계로 읽는다.
+            let readEpsg = crs.epsg;
+            let shpBuf = null;
+            try { shpBuf = fs.readFileSync(path.join(dir, shpFile)); } catch (e) { /* 위에서 이미 읽었음 */ }
+            if (agency === undefined) agency = guessAgencyCode(extractDir);
+            const pos = checkCoordinatePosition(shpHeaderBbox(shpBuf), crs.epsg, agency);
+            if (!pos.ok) {
+                positionIssues.push({ file: shpFile, declaredEpsg: crs.epsg, actualEpsg: pos.actualEpsg, actualLabel: pos.actualLabel });
+                if (pos.actualEpsg) {
+                    readEpsg = pos.actualEpsg;
+                    warnings.push(`${shpFile}: .prj는 ${crs.epsg}인데 좌표값은 ${pos.actualEpsg}(${pos.actualLabel}) 값으로 보입니다 — 그 좌표계로 읽어 저장합니다. 원본 파일은 고쳐서 다시 제출해야 합니다.`);
+                } else {
+                    warnings.push(`${shpFile}: 좌표값이 ${crs.epsg}로 읽으면 ${pos.scope === 'sigungu' ? '해당 시군구' : '남한'} 밖이고 다른 좌표계로도 맞지 않아 건너뜁니다.`);
+                    continue;
+                }
+            }
 
             parsedDbf.records.forEach((rec, i) => {
                 const roadNo = fieldValue(rec, 'ROAD_NO');
@@ -128,7 +163,7 @@ function parseSectorShpFiles(extractDir) {
                     warnings.push(`${dbfFile} ${i + 1}번 레코드: ROAD_NO/SECT 필드가 없어 건너뜁니다.`);
                     return;
                 }
-                const geom = geoms[i] ? reprojectGeometry(geoms[i], crs.epsg) : null;
+                const geom = geoms[i] ? reprojectGeometry(geoms[i], readEpsg) : null;
                 if (!geom) {
                     warnings.push(`${dbfFile} ${i + 1}번 레코드: 지오메트리가 없어 건너뜁니다.`);
                     return;
@@ -147,7 +182,7 @@ function parseSectorShpFiles(extractDir) {
         }
     }
 
-    return { records, warnings };
+    return { records, warnings, positionIssues };
 }
 
 // 500m 구간 조각이 붙을 (노선번호, 구간)을 정하는 함수를 만든다. roots: [{ root, sections: [{ row }] }] — 이번 납품의 납품 폴더와 그 구간들.

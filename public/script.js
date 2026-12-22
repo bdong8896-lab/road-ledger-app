@@ -5158,7 +5158,9 @@ function initBulkRegister() {
         const crsBad = k.crs.length;
         const crsByEpsg = {};
         k.crs.forEach((c) => {
-            const key = c.status === 'mismatch' ? `${c.label} (${c.epsg})` : (c.status === 'no-prj' ? '.prj 없음' : '인식 불가');
+            const key = c.status === 'mismatch' ? `${c.label} (${c.epsg})`
+                : c.status === 'position' ? `좌표값 어긋남 — .prj는 ${c.epsg}인데 실제 값은 ${c.actualEpsg ? `${c.actualEpsg}(${c.actualLabel})` : '어느 좌표계로도 맞지 않음'}`
+                : (c.status === 'no-prj' ? '.prj 없음' : '인식 불가');
             crsByEpsg[key] = (crsByEpsg[key] || 0) + 1;
         });
         const crsDetail = crsBad

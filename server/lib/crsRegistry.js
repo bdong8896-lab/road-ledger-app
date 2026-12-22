@@ -100,6 +100,69 @@ function detectCrs(wktText) {
     return { matched: false, epsg: null, label: null };
 }
 
+// ---- 좌표값 위치 검사 --------------------------------------------------------------------------
+// .prj는 "이 파일은 5179"라는 선언일 뿐이라, 다른 좌표계(예: 중부원점 5186) 값을 가진 파일에 .prj만
+// 5179로 붙여도 그대로 통과했다(좌표계 정의만 바꾸고 변환은 안 한 경우). 그러면 변환 결과가 엉뚱한 곳
+// (수백~천여 km 밖)으로 가서 지도에도 안 보이고 KRRIS에서도 반려된다. 그래서 파일 안의 실제 좌표값이
+// 선언한 좌표계로 읽었을 때 그 시군구 안에 들어오는지 확인하고, 안 들어오면 어느 좌표계 값인지 추정한다.
+let SIGUNGU_EXTENTS = {};
+try { SIGUNGU_EXTENTS = require('./sigunguExtents.json'); } catch (e) { /* 파일이 없으면 한국 전체 범위로만 검사 */ }
+const KOREA_BOX = [124.0, 32.5, 132.0, 39.0]; // [경도최소, 위도최소, 경도최대, 위도최대] — 남한 전체(여유 포함)
+// 추정 후보(앞쪽이 우선). 5181은 5186과 y원점만 다른 구(舊) 좌표계, 5174는 Bessel 계열이라 서로 수백 m 차이로 겹칠 수 있다.
+const POSITION_CANDIDATES = ['EPSG:5179', 'EPSG:5186', 'EPSG:5185', 'EPSG:5187', 'EPSG:5181', 'EPSG:5174', 'EPSG:3857', 'EPSG:4326'];
+
+function labelOfEpsg(epsg) {
+    const r = CRS_REGISTRY.find((e) => e.epsg === epsg) || KOREA_2000_TM.find((e) => e.epsg === epsg);
+    return r ? r.label : epsg;
+}
+
+// 시군구 코드(관리기관 5자리) → 그 시군구의 [경도최소, 위도최소, 경도최대, 위도최대](약 3km 여유). 모르면 null.
+function sigunguBox4326(code) {
+    const e = code && SIGUNGU_EXTENTS[String(code)];
+    if (!e || !Array.isArray(e.extent)) return null;
+    const inv = (x, y) => [(x / 6378137) * 180 / Math.PI, Math.atan(Math.sinh(y / 6378137)) * 180 / Math.PI];
+    const a = inv(e.extent[0], e.extent[1]);
+    const b = inv(e.extent[2], e.extent[3]);
+    const m = 0.03;
+    return [a[0] - m, a[1] - m, b[0] + m, b[1] + m];
+}
+
+function lonLatOf(epsg, x, y) {
+    try {
+        const [lon, lat] = proj4(epsg, 'EPSG:4326', [x, y]);
+        return Number.isFinite(lon) && Number.isFinite(lat) ? [lon, lat] : null;
+    } catch (err) { return null; }
+}
+const inBox = (p, box) => !!p && p[0] >= box[0] && p[0] <= box[2] && p[1] >= box[1] && p[1] <= box[3];
+
+// 좌표값 위치 검사. bbox = SHP 파일 전체 범위 [xmin, ymin, xmax, ymax](파일에 적힌 원래 좌표값),
+// declaredEpsg = .prj가 선언한 좌표계, sigunguCode = 관리기관 코드(없으면 남한 전체로 검사).
+// 반환: { ok:true } 또는 { ok:false, actualEpsg(추정, 없으면 null), actualLabel, ambiguous, scope }
+function checkCoordinatePosition(bbox, declaredEpsg, sigunguCode) {
+    if (!bbox || bbox.some((v) => !Number.isFinite(v))) return { ok: true, skipped: true };
+    const [x0, y0, x1, y1] = bbox;
+    const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+    const sg = sigunguBox4326(sigunguCode);
+    const box = sg || KOREA_BOX;
+    const scope = sg ? 'sigungu' : 'korea';
+    if (inBox(lonLatOf(declaredEpsg, cx, cy), box)) return { ok: true, scope };
+    const hits = POSITION_CANDIDATES.filter((c) => c !== declaredEpsg && inBox(lonLatOf(c, cx, cy), box));
+    return {
+        ok: false, scope,
+        actualEpsg: hits[0] || null,
+        actualLabel: hits[0] ? labelOfEpsg(hits[0]) : null,
+        ambiguous: hits.length > 1, // 여러 좌표계가 같은 시군구에 들어오면 우선순위가 높은 것을 고른다
+    };
+}
+
+// SHP 파일 맨 앞 머리(100바이트)에 적힌 전체 범위 [xmin, ymin, xmax, ymax]. 비어 있으면 null.
+function shpHeaderBbox(buf) {
+    if (!buf || buf.length < 100) return null;
+    const b = [36, 44, 52, 60].map((o) => buf.readDoubleLE(o));
+    if (b.some((v) => !Number.isFinite(v)) || (b[0] === 0 && b[1] === 0 && b[2] === 0 && b[3] === 0)) return null;
+    return b;
+}
+
 // GeoJSON 좌표 배열(재귀적으로 [x,y] 또는 [x,y,z] 리스트)을 EPSG:4326으로
 // 변환한다. Z값은 버린다(이 앱은 지금까지 2D 지오메트리만 다뤄왔음).
 function reprojectCoords(coords, sourceEpsg) {
@@ -140,6 +203,6 @@ const EXPORT_TARGET_EPSG = KRRIS_REQUIRED_EPSG;
 const EXPORT_PRJ_WKT = 'PROJCS["Korea_2000_Korea_Unified_Coordinate_System",GEOGCS["GCS_Korea_2000",DATUM["D_Korea_2000",SPHEROID["GRS_1980",6378137.0,298.257222101]],PRIMEM["Greenwich",0.0],UNIT["Degree",0.0174532925199433]],PROJECTION["Transverse_Mercator"],PARAMETER["False_Easting",1000000.0],PARAMETER["False_Northing",2000000.0],PARAMETER["Central_Meridian",127.5],PARAMETER["Scale_Factor",0.9996],PARAMETER["Latitude_Of_Origin",38.0],UNIT["Meter",1.0]]';
 
 module.exports = {
-    detectCrs, reprojectGeometry, reprojectFromWgs84, CRS_REGISTRY,
+    detectCrs, reprojectGeometry, reprojectFromWgs84, CRS_REGISTRY, checkCoordinatePosition, shpHeaderBbox,
     EXPORT_TARGET_EPSG, EXPORT_PRJ_WKT, KRRIS_REQUIRED_EPSG,
 };

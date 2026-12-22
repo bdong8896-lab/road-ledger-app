@@ -16,7 +16,7 @@ const path = require('path');
 const { GOV_LAYER_MAP } = require('./govLayerMap');
 const { parseDbf } = require('./dbfParser');
 const { parseShp } = require('./shpParser');
-const { detectCrs, reprojectGeometry, KRRIS_REQUIRED_EPSG } = require('./crsRegistry');
+const { detectCrs, reprojectGeometry, KRRIS_REQUIRED_EPSG, checkCoordinatePosition, shpHeaderBbox } = require('./crsRegistry');
 const { getTableLabels } = require('./schemaLabels');
 const { columnCodeSet } = require('./govColumnCodes');
 const { CODE_ALIASES } = require('./codeAliases');
@@ -210,7 +210,7 @@ async function parseDelivery(extractDir) {
     // 납품 데이터 점검 집계(레이어 밖에서 모으는 것들)
     const rootIssues = new Map();      // 납품 루트 -> { nn, code, dup, geom, encoding, mismatch } 구간별 요약표용
     const bump = (root, key, n = 1) => {
-        if (!rootIssues.has(root)) rootIssues.set(root, { nn: 0, code: 0, dup: 0, geom: 0, encoding: 0, mismatch: 0 });
+        if (!rootIssues.has(root)) rootIssues.set(root, { nn: 0, code: 0, dup: 0, geom: 0, encoding: 0, mismatch: 0, position: 0 });
         rootIssues.get(root)[key] += n;
     };
     const encodingIssues = [];         // { code, koreanName, file, kind, count, nonAscii, cpg, samples }
@@ -241,6 +241,7 @@ async function parseDelivery(extractDir) {
                 layersByCode.set(code, {
                     code, table: layerDef.table, pkColumn: layerDef.pkColumn, koreanName: layerDef.koreanName,
                     newRecords: [], deleteRecords: [], crs: null, geomType: null, hasShp: false,
+                    posIssues: [], // 좌표값 위치 검사: .prj 선언과 실제 좌표값이 어긋난 SHP 파일
                     fieldMatch: { ok: true, missingInDbf: [], extraInDbf: [], missingRequired: [] },
                     warnings: [],
                     nnDefects: [], // M-1: { pk, field, kind: 'empty'|'null' }
@@ -327,12 +328,15 @@ async function parseDelivery(extractDir) {
 
                 // 지오메트리(.shp/.prj) — 없으면 속성만 가져온다
                 let geoms = null;
+                let geomEpsg = null; // 이 파일의 좌표값을 읽을 좌표계(.prj 선언을 따르되, 좌표값이 어긋나면 추정한 좌표계로 바꾼다)
                 const shpPath = `${basePath}.shp`;
                 const prjPath = `${basePath}.prj`;
                 if (fs.existsSync(shpPath)) {
                     layer.hasShp = true;
+                    let shpBuf = null;
                     try {
-                        geoms = parseShp(fs.readFileSync(shpPath));
+                        shpBuf = fs.readFileSync(shpPath);
+                        geoms = parseShp(shpBuf);
                         if (geoms[0]) layer.geomType = geoms[0].type;
                     } catch (e) {
                         layer.warnings.push(`${path.basename(shpPath)}: SHP 파싱 실패 — ${e.message}`);
@@ -346,6 +350,24 @@ async function parseDelivery(extractDir) {
                         layer.crs = crs;
                         if (!crs.matched) {
                             layer.warnings.push(`${path.basename(prjPath)}: 인식할 수 없는 좌표계입니다 — 이 레이어는 지오메트리 없이 속성만 저장됩니다.`);
+                        } else {
+                            geomEpsg = crs.epsg;
+                            // 좌표값 위치 검사: .prj 선언대로 읽은 위치가 그 시군구 밖이면 실제 값은 다른 좌표계일 가능성이 높다
+                            const pos = checkCoordinatePosition(shpHeaderBbox(shpBuf), crs.epsg, (deliveryCode || path.basename(deliveryRoot)).slice(0, 5));
+                            if (!pos.ok) {
+                                layer.posIssues.push({
+                                    file: path.basename(shpPath), declaredEpsg: crs.epsg, declaredLabel: crs.label,
+                                    actualEpsg: pos.actualEpsg, actualLabel: pos.actualLabel, ambiguous: pos.ambiguous, scope: pos.scope,
+                                });
+                                bump(deliveryRoot, 'position');
+                                if (pos.actualEpsg) {
+                                    geomEpsg = pos.actualEpsg; // 올바른 위치에 저장되도록 추정한 좌표계로 읽는다
+                                    layer.warnings.push(`${path.basename(shpPath)}: .prj는 ${crs.epsg}인데 좌표값은 ${pos.actualEpsg}(${pos.actualLabel}) 값으로 보입니다 — 그 좌표계로 읽어 저장합니다. 원본 파일은 고쳐서 다시 제출해야 합니다.`);
+                                } else {
+                                    geomEpsg = null; // 어느 좌표계로 읽어도 맞지 않으면 엉뚱한 위치에 저장하지 않는다
+                                    layer.warnings.push(`${path.basename(shpPath)}: 좌표값이 ${crs.epsg}로 읽으면 ${pos.scope === 'sigungu' ? '해당 시군구' : '남한'} 밖이고, 다른 좌표계로도 맞지 않습니다 — 지오메트리 없이 속성만 저장됩니다.`);
+                                }
+                            }
                         }
                     } else {
                         layer.warnings.push(`${path.basename(shpPath)}: .prj 파일이 없어 좌표계를 판별할 수 없습니다 — 지오메트리 없이 속성만 저장됩니다.`);
@@ -362,8 +384,8 @@ async function parseDelivery(extractDir) {
                         if (columns.has(key)) row[key] = v;
                     }
                     let geom = null;
-                    if (geoms && geoms[i] && layer.crs && layer.crs.matched) {
-                        geom = reprojectGeometry(geoms[i], layer.crs.epsg);
+                    if (geoms && geoms[i] && geomEpsg) {
+                        geom = reprojectGeometry(geoms[i], geomEpsg);
                     }
                     return { row, geom, deliveryRoot }; // deliveryRoot: 확정 때 노선(납품 폴더)별로 나눠 저장하는 데 쓴다
                 });
@@ -617,7 +639,7 @@ function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodi
         const sec = sectionRecords.find((s) => s.deliveryRoot === root);
         const route = routeFromDeliveryCode(info.code);
         const layerList = [...(perRoot.get(root) || new Map()).values()].sort(byLayerNumber);
-        const issues = rootIssues.get(root) || { nn: 0, code: 0, dup: 0, geom: 0, encoding: 0, mismatch: 0 };
+        const issues = rootIssues.get(root) || { nn: 0, code: 0, dup: 0, geom: 0, encoding: 0, mismatch: 0, position: 0 };
         const typoFixable = ignoredLayerFiles.some((g) => g.deliveryCode === info.code && g.suggestion && g.suggestion.code === 'A0020000');
         sections.push({
             _root: root, // 서버 안에서만 쓴다(서버 기존 데이터와 비교할 때 레코드를 구간에 묶는 키) — 화면에 보내기 전에 publicIntegrity()로 뺀다
@@ -734,6 +756,14 @@ function buildKrrisChecks(layers) {
         if (!l.crs) crs.push({ code: l.code, koreanName: l.koreanName, status: 'no-prj', epsg: null, label: null });
         else if (!l.crs.matched) crs.push({ code: l.code, koreanName: l.koreanName, status: 'unknown', epsg: null, label: null });
         else if (l.crs.epsg !== KRRIS_REQUIRED_EPSG) crs.push({ code: l.code, koreanName: l.koreanName, status: 'mismatch', epsg: l.crs.epsg, label: l.crs.label });
+        // .prj는 맞게 적혀 있어도 파일 안 좌표값이 그 좌표계 값이 아닌 경우(좌표계 정의만 바꾸고 변환은 안 한 파일 등)
+        if (l.posIssues && l.posIssues.length) {
+            const first = l.posIssues[0];
+            crs.push({
+                code: l.code, koreanName: l.koreanName, status: 'position', epsg: first.declaredEpsg, label: first.declaredLabel,
+                actualEpsg: first.actualEpsg, actualLabel: first.actualLabel, fileCount: l.posIssues.length, files: l.posIssues.slice(0, 5).map((p) => p.file),
+            });
+        }
     }
     const nn = [];
     for (const l of layers) {
@@ -780,7 +810,9 @@ function krrisDefectRows(parsed) {
     for (const c of parsed.krris.crs) {
         const detail = c.status === 'mismatch'
             ? `좌표계가 ${c.label}(${c.epsg})입니다 — 제출 기준 ${parsed.krris.requiredEpsg}`
-            : c.status === 'no-prj' ? '.prj 파일이 없어 좌표계를 확인할 수 없습니다' : '인식할 수 없는 좌표계입니다';
+            : c.status === 'position'
+                ? `.prj는 ${c.epsg}인데 실제 좌표값은 ${c.actualEpsg ? `${c.actualEpsg}(${c.actualLabel}) 값으로 보입니다` : '어느 좌표계로도 해당 지역에 맞지 않습니다'} — 파일 ${c.fileCount}개 (${(c.files || []).join(', ')}). 좌표를 ${parsed.krris.requiredEpsg}로 변환해 다시 저장해야 합니다`
+                : c.status === 'no-prj' ? '.prj 파일이 없어 좌표계를 확인할 수 없습니다' : '인식할 수 없는 좌표계입니다';
         rows.push({ check: 'C-1 좌표계', code: c.code, layer: c.koreanName, pk: '', file: '', row: '', field: '', label: '', detail });
     }
     for (const l of parsed.layers) {
