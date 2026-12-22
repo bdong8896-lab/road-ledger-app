@@ -22,4 +22,30 @@ function openZip(zipPath) {
     return new AdmZip(zipPath, { decoder: KOREAN_AWARE_DECODER });
 }
 
-module.exports = { openZip };
+// adm-zip은 ZIP 파일 전체를 메모리(Buffer)로 읽는데, Node는 2GiB 넘는 파일을 한 번에 못 읽는다
+// (ERR_FS_FILE_TOO_LARGE). 큰 ZIP은 이 함수로 풀어야 한다 — 목차만 읽고 파일을 하나씩 디스크로 흘려보내므로
+// 메모리를 거의 쓰지 않고 4GB를 넘는 ZIP64도 풀 수 있다. 파일명 해석은 openZip과 같다(UTF-8 아니면 CP949).
+const STREAM_ZIP_MIN_BYTES = 1024 * 1024 * 1024; // 이 크기 이상이면 스트리밍으로 푼다
+
+async function extractZipStreaming(zipPath, destDir) {
+    const fs = require('fs');
+    const path = require('path');
+    const { pipeline } = require('stream/promises');
+    const unzipper = require('unzipper');
+    const directory = await unzipper.Open.file(zipPath);
+    const root = path.resolve(destDir);
+    let count = 0;
+    for (const entry of directory.files) {
+        const raw = entry.pathBuffer || Buffer.from(entry.path, 'utf8');
+        const name = KOREAN_AWARE_DECODER.decode(raw).replace(/\\/g, '/');
+        const target = path.resolve(root, name);
+        if (target !== root && !target.startsWith(root + path.sep)) throw new Error('ZIP 안에 폴더 밖을 가리키는 경로가 있습니다: ' + name);
+        if (entry.type === 'Directory' || name.endsWith('/')) { fs.mkdirSync(target, { recursive: true }); continue; }
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        await pipeline(entry.stream(), fs.createWriteStream(target));
+        count++;
+    }
+    return count;
+}
+
+module.exports = { openZip, extractZipStreaming, STREAM_ZIP_MIN_BYTES };

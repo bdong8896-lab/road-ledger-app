@@ -46,7 +46,7 @@ const LIB_FILES = [
     'ledgerFromDelivery.js', 'officialLedgerBuild.js', 'officialLedgerForm.js', 'officialLedgerFacilitySheets.js',
     'officialLedgerFacilitySheets2.js', 'officialLedgerBridgeTunnel.js', 'roadRank.js',
 ];
-const MODULES = ['iconv-lite', 'proj4', 'adm-zip', 'exceljs'];
+const MODULES = ['iconv-lite', 'proj4', 'adm-zip', 'exceljs', 'unzipper']; // unzipper: 2GB 넘는 ZIP을 스트리밍으로 풀 때
 
 // 배포본 변조 감지(license/integrity.js) 대상 — "프로그램" 폴더(appDir) 기준 상대경로.
 // LIB_FILES가 바뀌면 이 목록도 자동으로 같이 늘어난다.

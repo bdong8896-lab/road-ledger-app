@@ -10,7 +10,7 @@ const { parseSectorShpFiles } = require('../server/lib/bulkImportSectors');
 const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles, checkFileIntegrity } = require('../server/lib/bulkImportAttachments');
 const { detectRankNameHints } = require('../server/lib/bulkImportRank');
 const { parseDrawingFilename } = require('../server/lib/routeFileNaming');
-const { openZip } = require('../server/lib/zipOpen');
+const { openZip, extractZipStreaming, STREAM_ZIP_MIN_BYTES } = require('../server/lib/zipOpen');
 const { listLedgerSections, buildLedgerWorkbook } = require('../server/lib/ledgerFromDelivery');
 const snapshot = require('./schema-snapshot.json');
 
@@ -60,14 +60,16 @@ function defectsToCsv(defects) {
 }
 
 // ZIP이면 임시 폴더에 풀고, 폴더면 그대로 쓴다. 정리할 폴더(cleanupDir)를 함께 돌려준다.
-function prepareInput(inputPath) {
+async function prepareInput(inputPath) {
     if (!fs.existsSync(inputPath)) throw new Error('경로를 찾을 수 없습니다: ' + inputPath);
     const stat = fs.statSync(inputPath);
     if (stat.isDirectory()) return { dir: inputPath, cleanupDir: null, kind: 'folder' };
     if (!/\.zip$/i.test(inputPath)) throw new Error('폴더 또는 ZIP 파일만 검수할 수 있습니다.');
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'road-ledger-checker-'));
     try {
-        openZip(inputPath).extractAllTo(tmp, true);
+        // 1GB 넘는 ZIP은 통째로 메모리에 올리지 않고 하나씩 풀어낸다(adm-zip은 2GB 넘는 ZIP을 못 연다)
+        if (stat.size >= STREAM_ZIP_MIN_BYTES) await extractZipStreaming(inputPath, tmp);
+        else openZip(inputPath).extractAllTo(tmp, true);
     } catch (e) {
         fs.rmSync(tmp, { recursive: true, force: true });
         throw new Error('ZIP을 풀 수 없습니다: ' + e.message);
@@ -78,7 +80,7 @@ function prepareInput(inputPath) {
 async function inspect(inputPath, onStep = () => {}) {
     const started = Date.now();
     onStep('압축 해제/폴더 확인');
-    const { dir, cleanupDir, kind } = prepareInput(inputPath);
+    const { dir, cleanupDir, kind } = await prepareInput(inputPath);
     try {
         onStep('레이어 파일(DBF/SHP) 검사');
         const parsed = await parseDelivery(dir);
