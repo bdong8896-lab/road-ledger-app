@@ -14,9 +14,10 @@ const { routeFilesDir, facilityFilesDir } = require('./uploadPaths');
 const { parseDelivery } = require('./bulkImportParse');
 const { syncRoadSection } = require('./govSectionSync');
 const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles } = require('./bulkImportAttachments');
+const { candidatesFromParsed, buildDrawingPlan } = require('./looseDrawingPlan');
 const { autoUploadRouteDrawings } = require('./routeDrawingsBulk');
 const { detectRankNameInRoot } = require('./bulkImportRank');
-const { parseSectorShpFiles } = require('./bulkImportSectors');
+const { parseSectorShpFiles, makeSectorResolver } = require('./bulkImportSectors');
 const { convertDwgToDxf } = require('./dwgConvert');
 const { logAction } = require('./auditLog');
 const { GOV_LAYER_MAP } = require('./govLayerMap');
@@ -315,7 +316,12 @@ async function runBulkConfirm(job, ctx) {
             try {
                 await client.query('BEGIN');
                 const sectorKeyCache = new Map();
-                for (const rec of sectorRecords) {
+                // 500m 구간 SHP의 ROAD_NO가 납품 폴더 이름(예: 양감0102)이고 SECT가 2자리인 납품 — 같은 번호의 도로가 읍면마다 있어
+                // 구간번호 앞 자리(001/101)로 구분한 경우다. 폴더 이름이 같은 납품의 구간으로 연결한다.
+                const resolveSectorTarget = makeSectorResolver([...parts].map(([root, part]) => ({ root, sections: part.sections })), extractDir);
+                for (const origRec of sectorRecords) {
+                    const target = resolveSectorTarget(origRec);
+                    const rec = { ...origRec, roadNo: target.roadNo, sect: target.sect };
                     const cacheKey = `${rec.roadNo}|${rec.sect}`;
                     let key = sectorKeyCache.get(cacheKey);
                     if (key === undefined) {
@@ -351,8 +357,11 @@ async function runBulkConfirm(job, ctx) {
         const looseDrawings = findLooseDrawingFiles(extractDir);
         if (looseDrawings.length) {
             try {
+                // 구간번호 앞 자리만 다른 도로(001/101)는 파일명만으로 구분되지 않아, 관리번호 폴더·사용자가 고른 구간·읍면 폴더로 정한다(lib/looseDrawingPlan.js).
+                const candidates = await candidatesFromParsed(parsed, extractDir, targetSigunguCode);
+                const plan = buildDrawingPlan({ extractDir, candidates, choices: ctx.drawingChoices || {} });
                 const r = await autoUploadRouteDrawings({
-                    files: looseDrawings.map((p) => ({ path: p, name: path.basename(p) })),
+                    files: plan.items,
                     hint: null, userId: user.id, userSigungu: targetSigunguCode, recorder,
                 });
                 drawingsAuto.matchedCount = r.matched.length;

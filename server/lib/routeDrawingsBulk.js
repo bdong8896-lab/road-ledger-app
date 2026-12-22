@@ -198,23 +198,25 @@ function pickSection(sections, routeNo, sect3, hint) {
     return { section: cands[0] };
 }
 
-function resolveDrawingTarget(base, sections, hint) {
+// sectOverride: 일괄등록에서 구간을 이미 정해 둔 도면(관리번호 폴더 안, 또는 사용자가 고른 구간) — 파일명의 2자리 구간 대신 이 3자리 구간을 쓴다.
+function resolveDrawingTarget(base, sections, hint, sectOverride) {
     const station = parseStationFilename(base, null);
+    const sect3Of = (sect2) => sectOverride || sect2.padStart(3, '0');
     if (station) {
-        const r = pickSection(sections, station.routeNo, station.sect.padStart(3, '0'), hint);
+        const r = pickSection(sections, station.routeNo, sect3Of(station.sect), hint);
         if (!r.section) return r;
         const lengthM = r.section.length_m;
         return { section: r.section, category: '도로', segInfo: parseStationFilename(base, lengthM != null ? Number(lengthM) / 1000 : null) };
     }
     const m = ROUTE_SECT_FILE_RE.exec(base);
     if (m) {
-        const r = pickSection(sections, m[1], m[2].padStart(3, '0'), hint);
+        const r = pickSection(sections, m[1], sect3Of(m[2]), hint);
         if (r.section) return { section: r.section, category: '도면종류', segInfo: null };
         if (!hint) return r;
     }
     const w = SECTION_WHOLE_FILE_RE.exec(base);
     if (w) {
-        const r = pickSection(sections, w[1], w[2].padStart(3, '0'), hint);
+        const r = pickSection(sections, w[1], sect3Of(w[2]), hint);
         if (r.section) return { section: r.section, category: '도면종류', segInfo: null };
         if (!hint) return r;
     }
@@ -261,8 +263,9 @@ async function autoUploadRouteDrawings({ files, hint, userId, userSigungu, recor
         const held = [];       // holdDuplicates: 이미 같은 이름이 있어 따로 빼 둔 파일
         const duplicates = [];
         for (const item of items) {
-            const t = resolveDrawingTarget(item.name, sections, hint);
-            if (!t.section) { unmatched.push({ name: item.name, reason: t.reason }); continue; }
+            if (item.skip) { unmatched.push({ name: item.name, reason: item.reason || '붙이지 않음' }); continue; }
+            const t = resolveDrawingTarget(item.name, sections, hint, item.sectOverride || null);
+            if (!t.section) { unmatched.push({ name: item.name, reason: item.reason || t.reason }); continue; }
             const sec = t.section;
             const dir = routeFilesDir(userSigungu || sec.sigungu_code, sec.road_rank_name, sec.route_no, sec.route_name);
             fs.mkdirSync(dir, { recursive: true });

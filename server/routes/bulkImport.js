@@ -19,6 +19,7 @@ const {
 const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles, checkFileIntegrity } = require('../lib/bulkImportAttachments');
 const { detectRankNameHints } = require('../lib/bulkImportRank');
 const { parseSectorShpFiles } = require('../lib/bulkImportSectors');
+const { candidatesFromParsed, buildDrawingPlan } = require('../lib/looseDrawingPlan');
 
 const router = express.Router();
 router.use(requireAdminReauth); // 이 기능 전체가 관리자 전용 + 관리 콘솔 재인증 필요(15분)
@@ -83,7 +84,15 @@ async function extraChecks(parsed, extractDir, sessionUser) {
     } catch (e) {
         console.error('[bulk-import/file-check]', e.message);
     }
-    return { serverCompare, fileCheck };
+    // 구간번호 앞 자리만 다른 도로(001/101)의 구간 도면 — 붙일 구간을 사용자가 고르는 묶음(없으면 빈 배열)
+    let drawingGroups = [];
+    try {
+        const candidates = await candidatesFromParsed(parsed, extractDir, sessionUser.sigunguCode || null);
+        drawingGroups = buildDrawingPlan({ extractDir, candidates, choices: {} }).groups;
+    } catch (e) {
+        console.error('[bulk-import/drawing-plan]', e.message);
+    }
+    return { serverCompare, fileCheck, drawingGroups };
 }
 
 // extractDir이 이미 채워진 뒤(zip 압축해제든, 폴더 업로드 재구성이든, 서버
@@ -259,6 +268,15 @@ function jobView(j) {
     };
 }
 
+function sanitizeDrawingChoices(raw) {
+    const out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    for (const [k, v] of Object.entries(raw)) {
+        if (typeof v === 'string' && /^(\d{3})?$/.test(v)) out[String(k)] = v; // 구간번호 3자리 또는 ''(붙이지 않음)
+    }
+    return out;
+}
+
 router.post('/:uploadId/confirm', async (req, res) => {
     const { uploadId } = req.params;
     let targetSigunguCode = (req.body.sigunguCode || '').trim() || null;
@@ -308,6 +326,8 @@ router.post('/:uploadId/confirm', async (req, res) => {
         uploadId, extractDir, targetSigunguCode, batchId,
         requestedRankName: (req.body.roadRankDisplayName || '').trim(),
         acknowledgeUnrecognizedCrs: !!req.body.acknowledgeUnrecognizedCrs,
+        // 구간 도면 묶음별로 사용자가 고른 구간: { 묶음키: '101' | '' } — 미리보기가 돌려준 drawingGroups의 key를 쓴다.
+        drawingChoices: sanitizeDrawingChoices(req.body.drawingChoices),
         user: req.session.user, ip: clientIp(req),
     });
     res.status(202).json({ jobId: job.id, status: job.status });

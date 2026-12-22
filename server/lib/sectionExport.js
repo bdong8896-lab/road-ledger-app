@@ -164,7 +164,9 @@ async function addSectionToZip(zip, section, folderPrefix) {
     for (const d of wholeDrawings) {
         if (!fs.existsSync(d.stored_path)) continue;
         // SE{노선}{구간}{측점}.dxf(구간 전체 평면도)는 납품 폴더의 CONT에 있다 — 500_P처럼 zip 최상위(41590/58950 납품으로 확인).
-        const destFolder = /^SE\d/i.test(d.original_name) ? 'CONT' : `${folderPrefix}ETC/TOP`;
+        // 여러 구간을 한 ZIP에 담을 때는(folderPrefix가 있을 때) 구간번호 앞 자리만 다른 도로(001/101)의 같은 이름 도면이
+        // 서로 덮어쓰지 않도록 CONT도 그 구간의 관리번호 폴더 안에 둔다. 한 구간만 받을 때는 원본 납품과 같은 최상위 CONT.
+        const destFolder = /^SE\d/i.test(d.original_name) ? `${folderPrefix}CONT` : `${folderPrefix}ETC/TOP`;
         zip.addLocalFile(d.stored_path, destFolder, safeFileNamePart(d.original_name));
     }
 
@@ -181,7 +183,8 @@ async function addSectionToZip(zip, section, folderPrefix) {
     for (const d of segDrawings) {
         if (!fs.existsSync(d.stored_path)) continue;
         const variant = (d.seg_variant || '').toUpperCase();
-        const destFolder = variant === 'P' ? '500_P' : variant === 'Y' ? '500_Y' : '500_U';
+        // folderPrefix가 있으면(여러 구간) {관리번호}/500_P — 같은 이름 도면이 구간마다 따로 담긴다. 다시 올릴 때도 이 폴더가 구간을 알려 준다.
+        const destFolder = `${folderPrefix}${variant === 'P' ? '500_P' : variant === 'Y' ? '500_Y' : '500_U'}`;
         zip.addLocalFile(d.stored_path, destFolder, safeFileNamePart(d.original_name));
     }
 }

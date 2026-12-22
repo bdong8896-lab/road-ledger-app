@@ -4972,6 +4972,7 @@ function initBulkRegister() {
 
         renderKrrisChecks(data);
         renderIntegrityChecks(data);
+        renderDrawingGroups(data);
 
         const allWarnings = [];
         if (data.unknownLayerCodes.length) allWarnings.push(`알 수 없는 레이어코드: ${data.unknownLayerCodes.join(', ')}`);
@@ -4996,6 +4997,45 @@ function initBulkRegister() {
 
         resultEl.textContent = '';
         hideReviewError();
+    }
+
+    // 구간 도면(500_P/500_Y/500_U, CONT) 중 붙일 구간이 하나로 정해지지 않는 묶음 — 구간번호 앞 자리만 다른 도로(001/101)처럼
+    // 파일명(노선번호+구간 2자리)이 같은 도면이다. 폴더 이름(양감면 ↔ 양감0102)으로 미리 골라 두고, 사용자가 바꿀 수 있다.
+    // 고른 값은 drawingChoiceValues()로 읽어 확정 요청에 실어 보낸다.
+    function renderDrawingGroups(data) {
+        const box = document.getElementById('bulk-review-drawing-groups');
+        if (!box) return;
+        const groups = data.drawingGroups || [];
+        if (!groups.length) { box.innerHTML = ''; box.style.display = 'none'; return; }
+        box.style.display = '';
+        const rows = groups.map((g, i) => {
+            const opts = g.candidates.map((c) => `<option value="${escapeHtml(c.sect)}"${c.sect === g.suggested ? ' selected' : ''}>${escapeHtml(c.label)}</option>`).join('');
+            const unset = g.suggested ? '' : '<option value="__unset" selected>— 구간을 고르세요 —</option>';
+            return `<tr>
+                <td>${escapeHtml(g.folder)}</td>
+                <td>${escapeHtml(g.routeNo)} · 구간 ${escapeHtml(g.sect2)}</td>
+                <td class="kr-num">${g.fileCount.toLocaleString()}</td>
+                <td><select class="bulk-drawing-choice" data-idx="${i}">${unset}${opts}<option value="">붙이지 않음</option></select></td>
+            </tr>`;
+        }).join('');
+        box.innerHTML = `
+            <div class="kr-head"><span>구간 도면 — 붙일 구간 선택</span></div>
+            <div class="kr-sub" style="margin:4px 0 8px;">같은 노선번호·구간 끝 두 자리가 여러 도로에 있어 파일명만으로는 구분되지 않는 도면입니다.
+                폴더 이름으로 미리 골라 두었으니 확인하고, 다르면 바꾸세요. 고르지 않으면 이 도면은 붙이지 않고 결과에 "인식 못함"으로 알려 줍니다.</div>
+            <table class="kr-table"><thead><tr><th>도면 폴더</th><th>노선 · 구간</th><th>파일 수</th><th>붙일 구간</th></tr></thead><tbody>${rows}</tbody></table>`;
+        box._groups = groups;
+    }
+
+    // 확정 요청에 보낼 도면 구간 선택값: { 묶음키: '101' | '' }. 고르지 않은 묶음은 보내지 않는다(서버가 기본값 처리).
+    function drawingChoiceValues() {
+        const box = document.getElementById('bulk-review-drawing-groups');
+        const out = {};
+        if (!box || !box._groups) return out;
+        box.querySelectorAll('select.bulk-drawing-choice').forEach((sel) => {
+            const g = box._groups[Number(sel.dataset.idx)];
+            if (g && sel.value !== '__unset') out[g.key] = sel.value;
+        });
+        return out;
     }
 
     // KRRIS(국가 도로대장 검수) 사전검사 결과 — C-1 좌표계, M-1 필수항목 빈 값, V-1 코드표에 없는 값.
@@ -5266,6 +5306,7 @@ function initBulkRegister() {
                     sigunguCode,
                     acknowledgeUnrecognizedCrs: currentPreview.blockingWarnings.length > 0,
                     roadRankDisplayName: document.getElementById('bulk-review-rank-name').value,
+                    drawingChoices: drawingChoiceValues(),
                     sourceLabel: currentPreview.sourceName || '',
                 },
                 (job) => {

@@ -136,6 +136,8 @@ function parseSectorShpFiles(extractDir) {
                 records.push({
                     roadNo: String(roadNo).trim(),
                     sect: String(sect).trim().padStart(3, '0'),
+                    sectRaw: String(sect).trim(), // 원본 값(2자리일 수 있음) — 구간번호 앞 자리를 바꾼 도로(001/101)를 가려내는 데 쓴다
+                    shpName: shpFile,
                     sectSt: Number(fieldValue(rec, 'SECT_ST')) || 0,
                     sectEd: Number(fieldValue(rec, 'SECT_ED')) || 0,
                     sectLen: Number(fieldValue(rec, 'SECT_LEN')) || 0,
@@ -148,4 +150,25 @@ function parseSectorShpFiles(extractDir) {
     return { records, warnings };
 }
 
-module.exports = { findSectorShpDirs, findSectorShpFiles, parseSectorShpFiles };
+// 500m 구간 조각이 붙을 (노선번호, 구간)을 정하는 함수를 만든다. roots: [{ root, sections: [{ row }] }] — 이번 납품의 납품 폴더와 그 구간들.
+// SHP의 ROAD_NO가 납품 폴더 이름(예: 양감0102)과 같으면 그 폴더의 구간으로 연결한다. 같은 노선번호의 도로가 읍면마다 있어
+// 구간번호 앞 자리(001/101)로 구분한 납품이 이 경우다(SECT는 2자리여도 끝 두 자리가 같은 구간을 찾는다). 아니면 값을 그대로 쓴다.
+function makeSectorResolver(roots, extractDir) {
+    const alias = new Map(); // 납품 폴더 이름 -> [{ roadNo, sect }]
+    for (const { root, sections } of roots) {
+        const parent = path.dirname(root);
+        if (path.resolve(parent) === path.resolve(extractDir)) continue;
+        const name = path.basename(parent);
+        if (!alias.has(name)) alias.set(name, []);
+        for (const sr of sections) alias.get(name).push({ roadNo: sr.row.road_no, sect: String(sr.row.sect).padStart(3, '0') });
+    }
+    return (rec) => {
+        const list = alias.get(rec.roadNo);
+        if (!list) return { roadNo: rec.roadNo, sect: rec.sect };
+        const raw = String(rec.sectRaw || rec.sect);
+        const hit = list.find((s) => s.sect === raw.padStart(3, '0')) || list.find((s) => Number(s.sect) % 100 === Number(raw) % 100);
+        return hit ? { roadNo: hit.roadNo, sect: hit.sect } : { roadNo: rec.roadNo, sect: rec.sect };
+    };
+}
+
+module.exports = { findSectorShpDirs, findSectorShpFiles, parseSectorShpFiles, makeSectorResolver };
