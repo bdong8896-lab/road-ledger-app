@@ -763,7 +763,9 @@ router.get('/tree', async (req, res) => {
     for (const row of visible) {
         if (!gradeMap.has(row.road_rank_name)) gradeMap.set(row.road_rank_name, new Map());
         const routeMap = gradeMap.get(row.road_rank_name);
-        const routeKey = row.route_no || row.route_name || '(미지정)';
+        // 같은 노선번호라도 노선명이 다르면 다른 노선으로 묶는다 — 읍면마다 같은 번호의 도로가 있는 농어촌도로(구간번호 앞 자리 001/101로 구분)에서
+        // 서로 다른 도로가 하나의 이름 밑에 모여 보이던 것을 막는다. 도면·파일 목록은 이미 (도로종류, 노선번호, 노선명)으로 구분한다.
+        const routeKey = `${row.route_no || ''}|${(row.route_name || '').trim()}`;
         if (!routeMap.has(routeKey)) {
             routeMap.set(routeKey, { route_no: row.route_no, route_name: row.route_name, sections: [] });
         }

@@ -143,7 +143,8 @@ function buildDrawingPlan({ extractDir, candidates, choices }) {
         else chosen = g.suggested; // 기본값(없으면 null → 인식 못함으로 남긴다)
         if (chosen === '') items.push({ path: filePath, name, skip: true, reason: '붙이지 않음으로 선택됨' });
         else if (chosen && g.candidates.some((c) => c.sect === chosen)) items.push({ path: filePath, name, sectOverride: chosen, groupKey: key });
-        else items.push({ path: filePath, name, sectOverride: null, groupKey: key, reason: '붙일 구간을 정하지 못했습니다(후보가 여러 개)' });
+        // 정하지 못한 도면은 옛 방식(파일명 2자리 → 001)으로 붙이지 않고 건너뛴다 — 다른 도로에 잘못 붙는 것보다 "인식 못함"으로 남기는 편이 낫다.
+        else items.push({ path: filePath, name, skip: true, groupKey: key, reason: '붙일 구간을 정하지 못했습니다(후보 구간이 여럿) — 확인 화면에서 구간을 고르거나 관리번호 폴더 안에 넣어 올리세요' });
     }
     return { items, groups: [...groups.values()] };
 }
