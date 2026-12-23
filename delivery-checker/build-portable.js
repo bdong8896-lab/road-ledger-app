@@ -54,6 +54,7 @@ const UI_FILES = ['activate.html', 'index.html', 'ledger.html', 'map.html'];
 const PROTECTED_FILES = [
     'delivery-checker/server.js', 'delivery-checker/checker.js', 'delivery-checker/mapData.js',
     'delivery-checker/license.js', 'delivery-checker/schema-snapshot.json', 'server/watermark.json',
+    ...(process.argv.includes('--legacy') ? [] : ['delivery-checker/license/public-key.json', 'delivery-checker/license/machine-id.js']),
     ...UI_FILES.map((f) => 'delivery-checker/public/' + f),
     ...LIB_FILES.map((f) => 'server/lib/' + f),
 ];
@@ -117,11 +118,21 @@ copy(path.join(repo, 'public', 'vendor', 'ol.js'), path.join(appDir, 'delivery-c
         console.log('브이월드 배경지도 키 포함(local-portable/defaults.local.env)');
     } else console.log('브이월드 키가 없어 배경지도 없이 만듭니다(local-portable/defaults.local.env 의 VWORLD_API_KEY).');
 }
-// 접근 활성화 코드 해시 — license.js(활성화 코드 확인 화면)가 쓴다. 평문 활성화 코드는 어디에도 없다(license/set-code.js 주석 참고).
-{
+// 접근 제한 방식 — 기본은 PC별 활성화(기기 잠금): 관리자 공개키(license/public-key.json)를 넣으면 license.js 가 그 방식으로 동작한다.
+// `--legacy` 로 빌드하면 공개키 없이 옛 방식(받는 쪽 전체가 같은 활성화 코드 하나를 공유, license/code-hash.json)으로 만든다 — 되돌리는 방법.
+const LEGACY = process.argv.includes('--legacy');
+if (LEGACY) {
+    // 평문 활성화 코드는 어디에도 없다(license/set-code.js 주석 참고).
     const hashFile = path.join(__dirname, 'license', 'code-hash.json');
     if (!fs.existsSync(hashFile)) throw new Error('license/code-hash.json 이 없습니다 — delivery-checker/license 폴더에서 node set-code.js <활성화 코드> 를 먼저 실행하세요.');
     copy(hashFile, path.join(appDir, 'delivery-checker', 'license', 'code-hash.json'));
+    console.log('접근 제한: 공유 활성화 코드 방식(--legacy)');
+} else {
+    const pubFile = path.join(__dirname, 'license', 'public-key.json');
+    if (!fs.existsSync(pubFile)) throw new Error('license/public-key.json 이 없습니다 — delivery-checker/license 폴더에서 node issue-license.js --init 을 먼저 실행하세요(PC별 활성화용 키 만들기). 옛 방식으로 만들려면 --legacy 를 붙이세요.');
+    copy(pubFile, path.join(appDir, 'delivery-checker', 'license', 'public-key.json'));
+    copy(path.join(__dirname, 'license', 'machine-id.js'), path.join(appDir, 'delivery-checker', 'license', 'machine-id.js'));
+    console.log('접근 제한: PC별 활성화(기기 잠금)');
 }
 copy(path.join(__dirname, 'license', 'integrity.js'), path.join(appDir, 'delivery-checker', 'license', 'integrity.js'));
 for (const f of LIB_FILES) copy(path.join(repo, 'server', 'lib', f), path.join(appDir, 'server', 'lib', f));

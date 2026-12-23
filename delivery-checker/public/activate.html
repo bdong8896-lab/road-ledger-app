@@ -23,6 +23,11 @@ main { max-width: 420px; margin: 0 auto; padding: 80px 20px 60px; }
 h1 { font-size: 1.25rem; margin: 0 0 4px; }
 .sub { color: var(--muted); margin-bottom: 20px; font-size: .9rem; }
 .card { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 20px 22px; }
+textarea { width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: 12px/1.45 Consolas, "Malgun Gothic", monospace; resize: vertical; min-height: 92px; word-break: break-all; }
+.reqbox { display: flex; gap: 8px; align-items: center; margin: 6px 0 16px; }
+.reqcode { flex: 1; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 6px; background: var(--panel-2); font: 700 1.05rem Consolas, monospace; letter-spacing: .06em; text-align: center; user-select: all; }
+.btn-sub { width: auto; margin: 0; padding: 10px 14px; background: transparent; color: var(--accent); }
+.lbl { font-size: .82rem; color: var(--muted); font-weight: 700; }
 input[type=password] { width: 100%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); color: var(--text); font: inherit; letter-spacing: .05em; }
 button { width: 100%; margin-top: 12px; padding: 11px 15px; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--accent-text); font: inherit; font-weight: 700; cursor: pointer; }
 button:disabled { opacity: .5; cursor: not-allowed; }
@@ -34,13 +39,21 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 </head>
 <body>
 <main>
-    <h1>활성화 코드 확인</h1>
-    <div class="sub">한 번 입력하면 이 PC에서는 180일 동안 다시 묻지 않습니다.</div>
+    <h1 id="title">활성화 코드 확인</h1>
+    <div class="sub" id="sub">한 번 입력하면 이 PC에서는 180일 동안 다시 묻지 않습니다.</div>
     <div id="banner"></div>
-    <div class="card">
+    <div class="card" id="card-legacy">
         <input type="password" id="pw" placeholder="활성화 코드" autocomplete="off" autofocus>
         <button id="btn">확인</button>
         <div class="hint">활성화 코드는 담당자에게 문의하세요.</div>
+    </div>
+    <div class="card" id="card-pc" style="display:none">
+        <div class="lbl">1. 이 PC의 신청 코드</div>
+        <div class="reqbox"><div class="reqcode" id="reqcode">-</div><button type="button" class="btn-sub" id="copy">복사</button></div>
+        <div class="lbl">2. 담당자에게 받은 활성화 코드</div>
+        <textarea id="pctoken" placeholder="받은 활성화 코드를 여기에 붙여 넣으세요" spellcheck="false" autocomplete="off"></textarea>
+        <button id="btn-pc">활성화</button>
+        <div class="hint">신청 코드를 담당자에게 보내면 이 PC 전용 활성화 코드를 만들어 줍니다. 활성화 코드는 이 PC에서만 사용할 수 있고, 프로그램 폴더를 다른 PC로 복사하면 그 PC에서는 새로 받아야 합니다.</div>
     </div>
 </main>
 <script>
@@ -50,20 +63,41 @@ async function post(url, body) {
     const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) });
     return { status: r.status, body: await r.json().catch(() => ({})) };
 }
-async function submit() {
-    const pw = $('pw').value;
+async function submit(fromPc) {
+    const pw = fromPc ? $('pctoken').value : $('pw').value;
     if (!pw) return;
-    $('btn').disabled = true;
+    $('btn').disabled = true; $('btn-pc').disabled = true;
     banner('', '');
     try {
         const { body } = await post('/api/license/unlock', { password: pw });
         if (body.ok) { banner('ok', '확인되었습니다. 잠시 후 이동합니다.'); setTimeout(() => location.href = '/', 500); return; }
         banner('err', body.error || '확인에 실패했습니다.');
     } catch (e) { banner('err', '요청 중 오류가 발생했습니다: ' + e.message); }
-    finally { $('btn').disabled = false; }
+    finally { $('btn').disabled = false; $('btn-pc').disabled = false; }
 }
-$('btn').addEventListener('click', submit);
-$('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+$('btn').addEventListener('click', () => submit(false));
+$('btn-pc').addEventListener('click', () => submit(true));
+$('pw').addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(false); });
+$('copy').addEventListener('click', async () => {
+    const t = $('reqcode').textContent;
+    try { await navigator.clipboard.writeText(t); } catch (e) { const r = document.createRange(); r.selectNodeContents($('reqcode')); getSelection().removeAllRanges(); getSelection().addRange(r); document.execCommand('copy'); }
+    $('copy').textContent = '복사됨'; setTimeout(() => { $('copy').textContent = '복사'; }, 1500);
+});
+// 방식(PC별 활성화 / 공유 코드)에 맞는 화면을 보여 준다. 만료·다른 PC 등 이유가 있으면 안내한다.
+(async () => {
+    try {
+        const { body } = await post('/api/license/status');
+        if (body.mode === 'pc') {
+            $('card-legacy').style.display = 'none'; $('card-pc').style.display = '';
+            $('title').textContent = '이 PC 활성화';
+            $('sub').textContent = '신청 코드를 담당자에게 보내고, 받은 활성화 코드를 입력하세요.';
+            $('reqcode').textContent = body.requestCode || '(이 PC의 고유값을 읽을 수 없습니다)';
+            if (body.reason === 'tampered') banner('err', '프로그램 파일이 원본과 달라 활성화할 수 없습니다. 내려받은 그대로 다시 설치하세요.');
+            else if (body.error) banner('err', body.error);
+        } else if (body.reason === 'tampered') banner('err', '프로그램 파일이 원본과 달라 활성화할 수 없습니다. 내려받은 그대로 다시 설치하세요.');
+        else if (body.reason === 'expired') banner('err', '사용 기간이 지났습니다. 활성화 코드를 다시 입력하세요.');
+    } catch (e) { /* 상태를 못 읽어도 입력은 가능하다 */ }
+})();
 </script>
 </body>
 </html>
