@@ -323,7 +323,7 @@ router.post('/:uploadId/confirm', async (req, res) => {
     };
     bulkJobs.set(job.id, job);
     runBulkConfirm(job, {
-        uploadId, extractDir, targetSigunguCode, batchId,
+        uploadId, extractDir, targetSigunguCode, batchId, sourceLabel: String(req.body.sourceLabel || '').trim(),
         requestedRankName: (req.body.roadRankDisplayName || '').trim(),
         acknowledgeUnrecognizedCrs: !!req.body.acknowledgeUnrecognizedCrs,
         // 구간 도면 묶음별로 사용자가 고른 구간: { 묶음키: '101' | '' } — 미리보기가 돌려준 drawingGroups의 key를 쓴다.

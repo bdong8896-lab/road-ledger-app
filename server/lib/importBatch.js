@@ -283,7 +283,8 @@ async function listBatches(user, limit = 40) {
     for (const r of rows) {
         if (r.status === 'applied' && !latestBySigungu.has(r.sigungu_code || '')) latestBySigungu.set(r.sigungu_code || '', r.id);
     }
-    return rows.map((r) => ({ ...r, undoable: r.status === 'applied' && latestBySigungu.get(r.sigungu_code || '') === r.id }));
+    const { hasOriginals } = require('./deliveryOriginals');
+    return rows.map((r) => ({ ...r, undoable: r.status === 'applied' && latestBySigungu.get(r.sigungu_code || '') === r.id, hasOriginals: hasOriginals(r.sigungu_code, r.id) }));
 }
 
 module.exports = {

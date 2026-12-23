@@ -23,6 +23,7 @@ const { logAction } = require('./auditLog');
 const { GOV_LAYER_MAP } = require('./govLayerMap');
 const { getIncomingSourceOfUpload, cleanup } = require('./bulkImportStaging');
 const batchLib = require('./importBatch');
+const originals = require('./deliveryOriginals');
 
 const KOREAN_NAME_BY_TABLE = Object.fromEntries(Object.values(GOV_LAYER_MAP).map((l) => [l.table, l.koreanName]));
 const FACILITY_FILE_KIND_BY_EXT = { '.jpg': '사진', '.jpeg': '사진', '.png': '사진', '.gif': '사진', '.bmp': '사진', '.pdf': '보고서' };
@@ -373,6 +374,19 @@ async function runBulkConfirm(job, ctx) {
             }
         }
 
+        // 납품 원본 SHP/DBF 보관 — 저장된 것이 있을 때만, 임시 폴더를 지우기 전에. 보관에 실패해도 등록은 그대로 둔다(경고만).
+        job.stage = '납품 원본 보관 중';
+        let originalsArchived = null;
+        const anySavedForArchive = routeResults.some((r) => r.ok) || sectorsInserted > 0 || drawingsAuto.matchedCount > 0;
+        if (anySavedForArchive) {
+            try {
+                originalsArchived = await originals.archiveOriginals({ extractDir, sigunguCode: targetSigunguCode, batchId, sourceLabel: ctx.sourceLabel, user });
+            } catch (e) {
+                console.error('[bulk-import/confirm] 납품 원본 보관 실패(등록은 완료됨):', e);
+                originalsArchived = { failed: true };
+            }
+        }
+
         // 마무리: 실패한 노선이 없을 때만 임시 작업 폴더와 서버 사전업로드 원본 폴더를 지운다(실패가 있으면 다시 시도할 수 있게 남긴다).
         job.stage = '마무리 중';
         let incomingSource = null;
@@ -401,7 +415,7 @@ async function runBulkConfirm(job, ctx) {
             const anySaved = routeResults.some((r) => r.ok) || sectorsInserted > 0 || drawingsAuto.matchedCount > 0;
             await batchLib.finishBatch(batchId, {
                 status: anySaved ? 'applied' : 'failed', summary,
-                detail: { ...totals, sectorsInserted, sectorsSkipped, routes: routeResults },
+                detail: { ...totals, sectorsInserted, sectorsSkipped, routes: routeResults, originals: originalsArchived && !originalsArchived.failed ? { files: originalsArchived.files, bytes: originalsArchived.bytes } : null },
             });
         }
 
@@ -411,6 +425,8 @@ async function runBulkConfirm(job, ctx) {
             facilityFilesAttached: totals.facilityFilesAttached, facilityFilesUnmatched, drawingFilesAttached: totals.drawingFilesAttached,
             sectorsInserted, sectorsSkipped, sectorsFailed,
             incomingFolderRemoved: !!incomingSource,
+            originalsArchived: originalsArchived && !originalsArchived.failed ? { files: originalsArchived.files, bytes: originalsArchived.bytes } : null,
+            originalsArchiveFailed: !!(originalsArchived && originalsArchived.failed),
             drawingsAuto,
             routes: routeResults, failedRoutes,
         };

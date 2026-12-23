@@ -4003,6 +4003,7 @@ async function loadImportHistory() {
                 <b>#${b.id}</b>
                 <span class="ih-source">${escapeHtml(b.source_label || '(출처 이름 없음)')}</span>
                 <span class="ih-meta">${fmtDateTimeKo(b.created_at)} · ${escapeHtml(b.username || '')}</span>
+                ${b.hasOriginals ? '<button type="button" class="ih-orig" title="등록할 때 받은 SHP/DBF 원본을 ZIP으로 내려받습니다">납품 원본 받기</button>' : ''}
                 ${b.undoable ? '<button type="button" class="ih-undo">이 등록 취소</button>' : ''}
             </div>
             <div class="ih-summary">${escapeHtml(b.summary || '')}</div>
@@ -4010,8 +4011,29 @@ async function loadImportHistory() {
             ${b.status === 'undone' ? `<div class="ih-routes">${fmtDateTimeKo(b.undone_at)}에 ${escapeHtml(b.undone_by || '')}님이 취소함</div>` : ''}`;
         const undoBtn = row.querySelector('.ih-undo');
         if (undoBtn) undoBtn.addEventListener('click', () => undoImportBatch(b));
+        const origBtn = row.querySelector('.ih-orig');
+        if (origBtn) origBtn.addEventListener('click', () => downloadImportOriginals(b, origBtn));
         el.appendChild(row);
     });
+}
+
+// 등록할 때 보관해 둔 납품 원본(SHP/DBF)을 ZIP으로 내려받는다. 내보내기(DB에서 다시 만든 파일)와 달리 업체가 낸 그대로의 파일이다.
+async function downloadImportOriginals(b, btn) {
+    const old = btn.textContent;
+    btn.disabled = true; btn.textContent = '받는 중...';
+    try {
+        const res = await adminFetch(`/api/admin/imports/${b.id}/originals`);
+        if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || '내려받기 실패'); }
+        const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
+        const url = URL.createObjectURL(await res.blob());
+        const a = document.createElement('a');
+        a.href = url; a.download = m ? decodeURIComponent(m[1]) : `납품원본_등록${b.id}.zip`; a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+    } catch (e) {
+        uiAlert(e.message || '내려받기 실패');
+    } finally {
+        btn.disabled = false; btn.textContent = old;
+    }
 }
 
 async function undoImportBatch(b) {

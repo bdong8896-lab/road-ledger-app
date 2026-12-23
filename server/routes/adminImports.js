@@ -3,6 +3,9 @@ const express = require('express');
 const { requireAdminReauth } = require('../middleware/requireAuth');
 const importBatch = require('../lib/importBatch');
 const { clientIp } = require('../lib/auditLog');
+const archiver = require('archiver');
+const pool = require('../db');
+const originals = require('../lib/deliveryOriginals');
 
 const router = express.Router();
 router.use(requireAdminReauth);
@@ -16,6 +19,28 @@ setInterval(importBatch.purgeOldBatches, 6 * 60 * 60 * 1000).unref();
 
 router.get('/', async (req, res) => {
     res.json({ batches: await importBatch.listBatches(req.session.user) });
+});
+
+// 이 등록에서 받은 납품 원본(SHP/DBF) 내려받기 — 등록할 때 보관해 둔 파일을 manifest.json(파일별 SHA-256)과 함께 ZIP으로 준다.
+router.get('/:id/originals', async (req, res) => {
+    const id = parseInt(req.params.id, 10);
+    if (!Number.isInteger(id)) return res.status(400).json({ error: '잘못된 번호입니다.' });
+    const { rows } = await pool.query('SELECT id, sigungu_code, source_label FROM bulk_import_batches WHERE id = $1', [id]);
+    const b = rows[0];
+    const scope = req.session.user.sigunguCode;
+    if (!b || (scope && b.sigungu_code && b.sigungu_code !== scope)) return res.status(404).json({ error: '등록 이력을 찾을 수 없습니다.' });
+    const manifest = originals.readManifest(b.sigungu_code, id);
+    if (!manifest) return res.status(404).json({ error: '이 등록에는 보관된 납품 원본이 없습니다(원본 보관 기능이 적용되기 전의 등록입니다).' });
+    const dir = originals.batchDir(b.sigungu_code, id);
+    const safeLabel = String(b.source_label || '').replace(/[\\/:*?"<>|]/g, '_').trim();
+    const filename = `납품원본_등록${id}${safeLabel ? '_' + safeLabel : ''}.zip`;
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+    const archive = archiver('zip', { zlib: { level: 5 } });
+    archive.on('error', (e) => { console.error('[imports/originals]', e.message); res.destroy(e); });
+    archive.pipe(res);
+    archive.directory(dir, false);
+    archive.finalize();
 });
 
 router.post('/:id/undo', async (req, res) => {
