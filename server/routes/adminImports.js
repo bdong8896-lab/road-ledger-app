@@ -18,7 +18,8 @@ importBatch.purgeOldBatches();
 setInterval(importBatch.purgeOldBatches, 6 * 60 * 60 * 1000).unref();
 
 router.get('/', async (req, res) => {
-    res.json({ batches: await importBatch.listBatches(req.session.user) });
+    const { page, pageSize, q, status, from, to } = req.query;
+    res.json(await importBatch.listBatches(req.session.user, { page, pageSize, q, status, from, to }));
 });
 
 // 이 등록에서 받은 납품 원본(SHP/DBF) 내려받기 — 등록할 때 보관해 둔 파일을 manifest.json(파일별 SHA-256)과 함께 ZIP으로 준다.
@@ -34,6 +35,9 @@ router.get('/:id/originals', async (req, res) => {
     const dir = originals.batchDir(b.sigungu_code, id);
     const safeLabel = String(b.source_label || '').replace(/[\\/:*?"<>|]/g, '_').trim();
     const filename = `납품원본_등록${id}${safeLabel ? '_' + safeLabel : ''}.zip`;
+    // check=1 — 받을 수 있는지만 확인한다. 화면이 이걸 먼저 불러 오류(보관본 없음·권한 없음)를 안내 창으로 띄운 다음,
+    // 파일은 브라우저의 일반 다운로드로 받는다(전체를 브라우저 메모리에 올렸다가 저장하지 않으므로 파일이 커도 안전하다).
+    if (req.query.check === '1') return res.json({ ok: true, filename, files: manifest.fileCount, bytes: manifest.bytes });
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
     const archive = archiver('zip', { zlib: { level: 5 } });

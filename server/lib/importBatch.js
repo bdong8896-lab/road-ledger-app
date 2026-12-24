@@ -271,20 +271,47 @@ async function purgeOldBatches() {
     }
 }
 
-async function listBatches(user, limit = 40) {
-    const params = [limit];
-    let where = '';
-    if (user.sigunguCode) { params.push(user.sigunguCode); where = 'WHERE sigungu_code = $2 OR sigungu_code IS NULL'; }
+// 등록 이력 목록 — 한 페이지 분량(기본 20건)과 전체 건수를 돌려준다. 최신 등록이 1페이지.
+// "이 등록 취소" 버튼(undoable)은 페이지와 상관없이 시군구별로 가장 최근에 적용된 등록에만 붙는다.
+// 찾기 조건(filter): q = 출처 이름·등록자 일부 또는 등록 번호, status = 상태, from/to = 등록일(YYYY-MM-DD, 한국시간).
+async function listBatches(user, { page = 1, pageSize = 20, q, status, from, to } = {}) {
+    pageSize = Math.min(100, Math.max(1, parseInt(pageSize, 10) || 20));
+    const params = [];
+    const conds = [];
+    if (user.sigunguCode) { params.push(user.sigunguCode); conds.push(`(sigungu_code = $${params.length} OR sigungu_code IS NULL)`); }
+    const scopeWhere = conds.length ? 'WHERE ' + conds.join(' AND ') : ''; // "이 등록 취소" 판단은 찾기 조건과 무관하게 관할 범위 전체 기준
+    const scopeParams = [...params];
+    const text = String(q || '').trim().slice(0, 80);
+    if (text) {
+        const like = '%' + text.replace(/[\\%_]/g, (c) => '\\' + c) + '%';
+        params.push(like);
+        let c = `(source_label ILIKE $${params.length} OR username ILIKE $${params.length}`;
+        if (/^#?\d{1,9}$/.test(text)) { params.push(parseInt(text.replace('#', ''), 10)); c += ` OR id = $${params.length}`; }
+        conds.push(c + ')');
+    }
+    if (['running', 'applied', 'undone', 'expired', 'failed'].includes(status)) { params.push(status); conds.push(`status = $${params.length}`); }
+    const KST = `(created_at AT TIME ZONE 'Asia/Seoul')::date`;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(from || '')) { params.push(from); conds.push(`${KST} >= $${params.length}::date`); }
+    if (/^\d{4}-\d{2}-\d{2}$/.test(to || '')) { params.push(to); conds.push(`${KST} <= $${params.length}::date`); }
+    const where = conds.length ? 'WHERE ' + conds.join(' AND ') : '';
+    const { rows: [{ n }] } = await pool.query(`SELECT count(*)::int AS n FROM bulk_import_batches ${where}`, params);
+    const total = n;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    page = Math.min(totalPages, Math.max(1, parseInt(page, 10) || 1));
     const { rows } = await pool.query(
         `SELECT id, created_at, finished_at, username, sigungu_code, source_label, status, summary, detail, undone_at, undone_by
-         FROM bulk_import_batches ${where} ORDER BY id DESC LIMIT $1`, params
+         FROM bulk_import_batches ${where} ORDER BY id DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
+        [...params, pageSize, (page - 1) * pageSize]
     );
-    const latestBySigungu = new Map();
-    for (const r of rows) {
-        if (r.status === 'applied' && !latestBySigungu.has(r.sigungu_code || '')) latestBySigungu.set(r.sigungu_code || '', r.id);
-    }
+    const appliedWhere = scopeWhere ? `${scopeWhere} AND status = 'applied'` : `WHERE status = 'applied'`;
+    const { rows: latest } = await pool.query(
+        `SELECT DISTINCT ON (COALESCE(sigungu_code, '')) id, COALESCE(sigungu_code, '') AS sg
+         FROM bulk_import_batches ${appliedWhere} ORDER BY COALESCE(sigungu_code, ''), id DESC`, scopeParams
+    );
+    const latestBySigungu = new Map(latest.map((r) => [r.sg, r.id]));
     const { hasOriginals } = require('./deliveryOriginals');
-    return rows.map((r) => ({ ...r, undoable: r.status === 'applied' && latestBySigungu.get(r.sigungu_code || '') === r.id, hasOriginals: hasOriginals(r.sigungu_code, r.id) }));
+    const batches = rows.map((r) => ({ ...r, undoable: r.status === 'applied' && latestBySigungu.get(r.sigungu_code || '') === r.id, hasOriginals: hasOriginals(r.sigungu_code, r.id) }));
+    return { batches, total, page, pageSize, totalPages };
 }
 
 module.exports = {

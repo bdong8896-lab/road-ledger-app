@@ -161,6 +161,19 @@ function openPasswordModal({ forced = false, onDone = null } = {}) {
 }
 
 document.getElementById('pw-change-btn').addEventListener('click', () => openPasswordModal());
+
+// ---------- 버전·변경 내역 (관리 콘솔 전용 — 지도 화면에는 표시하지 않는다) ----------
+// public/data/changelog.json(최신이 맨 앞)을 읽어 관리 콘솔 "버전·변경 내역" 메뉴(renderVersionPage)에서 보여 준다.
+let changelogCache = null;
+async function loadChangelog() {
+    if (changelogCache) return changelogCache;
+    try {
+        const list = await fetch('/data/changelog.json', { cache: 'no-cache' }).then((r) => r.json());
+        changelogCache = Array.isArray(list) ? list : [];
+    } catch (e) { changelogCache = []; }
+    return changelogCache;
+}
+
 document.getElementById('pw-cancel').addEventListener('click', async () => {
     if (pwModalForced) {
         await fetch('/api/auth/logout', { method: 'POST' });
@@ -3516,6 +3529,7 @@ function initAdminConsole() {
     document.getElementById('dashboard-refresh-btn').addEventListener('click', loadDashboard);
     document.getElementById('quality-refresh-btn').addEventListener('click', loadQualitySummary);
     document.getElementById('importhistory-refresh-btn').addEventListener('click', loadImportHistory);
+    initImportHistoryFilter();
     document.getElementById('datamgmt-delete-btn').addEventListener('click', deleteSelectedRoutes);
     document.getElementById('datamgmt-selall-btn').addEventListener('click', toggleSelectAllRoutes);
     document.getElementById('datamgmt-trash-selall-btn').addEventListener('click', toggleSelectAllTrash);
@@ -3556,6 +3570,19 @@ function showConsoleSection(sectionId) {
     else if (sectionId === 'dashboardview-tab') loadDashboard();
     else if (sectionId === 'qualityview-tab') loadQualitySummary();
     else if (sectionId === 'importhistoryview-tab') loadImportHistory();
+    else if (sectionId === 'versionview-tab') renderVersionPage();
+}
+
+// 관리 콘솔 "버전·변경 내역" — public/data/changelog.json 전체를 버전별로 보여 준다(맨 위가 현재 버전).
+async function renderVersionPage() {
+    const body = document.getElementById('version-body');
+    const list = await loadChangelog();
+    if (!list.length) { body.innerHTML = '<div class="dash-empty">변경 내역을 불러오지 못했습니다.</div>'; return; }
+    body.innerHTML = list.map((e, i) => `
+        <div class="ver-block">
+            <div class="ver-head"><b>v${escapeHtml(e.version)}</b>${i === 0 ? '<span class="dash-chip ok">현재 버전</span>' : ''}<span class="ver-date">${escapeHtml(e.date || '')}</span></div>
+            <ul>${(e.items || []).map((t) => `<li>${escapeHtml(t)}</li>`).join('')}</ul>
+        </div>`).join('');
 }
 
 // 재인증 창을 띄우고 결과(true=성공, false=취소)를 돌려준다.
@@ -3974,20 +4001,71 @@ const IMPORT_STATUS = {
     expired: ['보관 기간 지남', 'unknown'], failed: ['저장된 것 없음', 'error'],
 };
 
-async function loadImportHistory() {
+let importHistoryPage = 1; // 지금 보고 있는 페이지(되돌리기·새로고침 뒤에도 그대로 유지)
+
+// 찾기 조건(검색어·상태·등록일)은 입력칸의 값을 그대로 읽는다. 조건을 바꾸면 1페이지부터 다시 본다.
+function importHistoryFilterValues() {
+    const v = (id) => ((document.getElementById(id) || {}).value || '').trim();
+    return { q: v('ihf-q'), status: v('ihf-status'), from: v('ihf-from'), to: v('ihf-to') };
+}
+function importHistoryFiltered() { return Object.values(importHistoryFilterValues()).some(Boolean); }
+function importHistoryQuery() {
+    const p = new URLSearchParams({ page: String(importHistoryPage) });
+    const f = importHistoryFilterValues();
+    Object.keys(f).forEach((k) => { if (f[k]) p.set(k, f[k]); });
+    return p.toString();
+}
+function initImportHistoryFilter() {
+    const form = document.getElementById('importhistory-filter');
+    if (!form) return;
+    const reload = () => loadImportHistory(1);
+    let timer = null;
+    document.getElementById('ihf-q').addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(reload, 350); });
+    ['ihf-status', 'ihf-from', 'ihf-to'].forEach((id) => document.getElementById(id).addEventListener('change', reload));
+    form.addEventListener('submit', (e) => { e.preventDefault(); clearTimeout(timer); reload(); });
+    document.getElementById('ihf-reset').addEventListener('click', () => { form.reset(); clearTimeout(timer); reload(); });
+}
+
+// 페이지 번호 버튼 — 1 … 4 5 [6] 7 8 … 20 처럼 현재 페이지 둘레만 보여 준다.
+function renderImportHistoryPager(total, page, totalPages) {
+    const pagerEl = document.getElementById('importhistory-pagination');
+    if (totalPages <= 1) { pagerEl.innerHTML = total ? `<span>총 ${total.toLocaleString()}건</span>` : ''; return; }
+    const nums = [];
+    for (let p = 1; p <= totalPages; p++) {
+        if (p === 1 || p === totalPages || Math.abs(p - page) <= 2) nums.push(p);
+        else if (nums[nums.length - 1] !== '…') nums.push('…');
+    }
+    pagerEl.innerHTML =
+        `<button type="button" data-page="${page - 1}" ${page <= 1 ? 'disabled' : ''} title="이전 페이지"><i class="fa-solid fa-chevron-left"></i></button>` +
+        nums.map((n) => n === '…' ? '<span class="ihp-gap">…</span>'
+            : `<button type="button" data-page="${n}" class="${n === page ? 'active' : ''}" ${n === page ? 'aria-current="page"' : ''}>${n}</button>`).join('') +
+        `<button type="button" data-page="${page + 1}" ${page >= totalPages ? 'disabled' : ''} title="다음 페이지"><i class="fa-solid fa-chevron-right"></i></button>` +
+        `<span class="ihp-total">총 ${total.toLocaleString()}건</span>`;
+    pagerEl.querySelectorAll('button[data-page]').forEach((btn) => {
+        btn.addEventListener('click', () => { loadImportHistory(parseInt(btn.dataset.page, 10)); });
+    });
+}
+
+async function loadImportHistory(page) {
+    if (typeof page === 'number') importHistoryPage = page; // 이벤트 객체가 넘어오는 경우(새로고침 버튼)는 현재 페이지 유지
     const el = document.getElementById('importhistory-list');
     el.innerHTML = '<div class="dash-empty">불러오는 중...</div>';
     let d;
     try {
-        const res = await adminFetch('/api/admin/imports');
+        const res = await adminFetch(`/api/admin/imports?${importHistoryQuery()}`);
         d = await res.json();
         if (!res.ok) throw new Error(d.error || '불러오기 실패');
     } catch (e) {
         el.innerHTML = `<div class="dash-empty">${escapeHtml(e.message || '불러오기 실패')}</div>`;
+        document.getElementById('importhistory-pagination').innerHTML = '';
         return;
     }
+    importHistoryPage = d.page; // 서버가 범위 밖 페이지를 마지막 페이지로 맞춰 준다
+    renderImportHistoryPager(d.total, d.page, d.totalPages);
     if (!d.batches.length) {
-        el.innerHTML = '<div class="dash-empty">아직 일괄등록 이력이 없습니다. 이 기능 적용 이후의 등록부터 기록됩니다.</div>';
+        el.innerHTML = importHistoryFiltered()
+            ? '<div class="dash-empty">찾는 조건에 맞는 등록 이력이 없습니다. 조건을 바꾸거나 [초기화]를 눌러 보세요.</div>'
+            : '<div class="dash-empty">아직 일괄등록 이력이 없습니다. 이 기능 적용 이후의 등록부터 기록됩니다.</div>';
         return;
     }
     el.innerHTML = '';
@@ -4022,13 +4100,18 @@ async function downloadImportOriginals(b, btn) {
     const old = btn.textContent;
     btn.disabled = true; btn.textContent = '받는 중...';
     try {
-        const res = await adminFetch(`/api/admin/imports/${b.id}/originals`);
-        if (!res.ok) { const d = await res.json().catch(() => ({})); throw new Error(d.error || '내려받기 실패'); }
-        const m = /filename\*=UTF-8''([^;]+)/.exec(res.headers.get('Content-Disposition') || '');
-        const url = URL.createObjectURL(await res.blob());
+        // 먼저 check=1로 받을 수 있는지만 확인(보관본 없음·권한·재인증 오류를 안내 창으로 보여 주기 위해)하고,
+        // 파일은 브라우저의 일반 다운로드로 받는다 — 서버가 ZIP을 만드는 대로 디스크에 저장되어 브라우저 메모리를 쓰지 않는다.
+        const base = `/api/admin/imports/${b.id}/originals`;
+        const res = await adminFetch(base + '?check=1');
+        const info = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(info.error || '내려받기 실패');
         const a = document.createElement('a');
-        a.href = url; a.download = m ? decodeURIComponent(m[1]) : `납품원본_등록${b.id}.zip`; a.click();
-        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        a.href = base;
+        a.download = info.filename || `납품원본_등록${b.id}.zip`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
     } catch (e) {
         uiAlert(e.message || '내려받기 실패');
     } finally {

@@ -504,6 +504,7 @@
             <button type="button" class="console-nav-btn" data-section="qualityview-tab"><i class="fa-solid fa-clipboard-check"></i><span>데이터 품질(KRRIS)</span></button>
             <button type="button" class="console-nav-btn" data-section="reportsview-tab"><i class="fa-solid fa-file-excel"></i><span>통계·점검</span></button>
             <button type="button" class="console-nav-btn" data-section="datamgmtview-tab"><i class="fa-solid fa-database"></i><span>등록 데이터 관리</span></button>
+            <button type="button" class="console-nav-btn" data-section="versionview-tab"><i class="fa-solid fa-circle-info"></i><span>버전·변경 내역</span></button>
         </nav>
         <main id="console-main">
             <section id="bulkview-tab" class="console-section" style="display:none;">
@@ -663,13 +664,36 @@
                 <div id="dashboard-body"><div class="dash-empty">불러오는 중...</div></div>
             </section>
 
+            <section id="versionview-tab" class="console-section" style="display:none;">
+                <div id="version-header" class="list-header">
+                    <span>버전·변경 내역</span>
+                </div>
+                <div id="version-body"><div class="dash-empty">불러오는 중...</div></div>
+            </section>
+
             <section id="importhistoryview-tab" class="console-section" style="display:none;">
                 <div id="importhistory-header" class="list-header">
                     <span>일괄등록 이력</span>
                     <button id="importhistory-refresh-btn" title="새로고침"><i class="fa-solid fa-rotate"></i></button>
                 </div>
                 <div id="importhistory-notice"><i class="fa-solid fa-circle-info"></i> 일괄등록은 기존 값을 덮어씁니다. 덮어쓰기 전의 값을 보관해 두었다가 <b>가장 최근 등록</b>을 취소(되돌리기)할 수 있습니다. 보관 기간은 30일, 최근 10건까지입니다. 등록 뒤에 화면에서 직접 고친 값도 등록 전 값으로 돌아갑니다.</div>
+                <form id="importhistory-filter" autocomplete="off">
+                    <input type="search" id="ihf-q" placeholder="출처 이름·등록자·번호 검색" maxlength="80">
+                    <select id="ihf-status" title="상태">
+                        <option value="">상태: 전체</option>
+                        <option value="applied">적용됨</option>
+                        <option value="undone">취소됨</option>
+                        <option value="expired">보관 기간 지남</option>
+                        <option value="failed">저장된 것 없음</option>
+                        <option value="running">진행 중</option>
+                    </select>
+                    <label class="ihf-date">등록일 <input type="date" id="ihf-from" title="이 날짜부터"></label>
+                    <span class="ihf-tilde">~</span>
+                    <input type="date" id="ihf-to" title="이 날짜까지">
+                    <button type="button" id="ihf-reset">초기화</button>
+                </form>
                 <div id="importhistory-list"><div class="dash-empty">불러오는 중...</div></div>
+                <div id="importhistory-pagination"></div>
             </section>
 
             <section id="qualityview-tab" class="console-section" style="display:none;">
