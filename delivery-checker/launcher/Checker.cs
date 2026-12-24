@@ -107,6 +107,40 @@ static class Program
     }
 }
 
+// 상태 표시 — 로고의 초록 체크 배지와 같은 모양의 원. 실행 중 = 초록 체크, 시작 중 = 노랑 점 셋, 멈춤 = 빨강 느낌표.
+// 글자(●)로 그리면 글줄과 높이가 어긋나고 글꼴에 따라 모양이 달라져서 직접 그린다.
+class StatusMark : Control
+{
+    public string State = "starting";
+    static readonly Color Green = Color.FromArgb(34, 165, 90), Amber = Color.FromArgb(230, 160, 0), Red = Color.FromArgb(205, 66, 60);
+
+    public StatusMark()
+    {
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        Size = new Size(28, 28); BackColor = Color.White;
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.Clear(BackColor);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        Color c = State == "running" ? Green : (State == "stopped" ? Red : Amber);
+        using (Brush b = new SolidBrush(c)) g.FillEllipse(b, 0.5f, 0.5f, Width - 2, Height - 2);
+        using (Pen p = new Pen(Color.White, 2.6f))
+        {
+            p.StartCap = System.Drawing.Drawing2D.LineCap.Round; p.EndCap = System.Drawing.Drawing2D.LineCap.Round; p.LineJoin = System.Drawing.Drawing2D.LineJoin.Round;
+            if (State == "running") g.DrawLines(p, new PointF[] { new PointF(8f, 14.5f), new PointF(12.5f, 19f), new PointF(20f, 10f) });
+            else if (State == "stopped")
+            {
+                g.DrawLine(p, 14f, 7.5f, 14f, 15.5f);
+                g.FillEllipse(Brushes.White, 12.5f, 18.2f, 3.2f, 3.2f);
+            }
+            else foreach (float x in new float[] { 8.2f, 14f, 19.8f }) g.FillEllipse(Brushes.White, x - 1.7f, 12.3f, 3.4f, 3.4f);
+        }
+    }
+}
+
 class MainForm : Form
 {
     const string AppTitle = "도로대장 납품 검수";
@@ -122,12 +156,14 @@ class MainForm : Form
     readonly List<string> recent = new List<string>();
 
     // 화면
-    Label dot, stText, stDetail;
+    StatusMark mark;
+    Label stText, stDetail;
     Button btnOpen, btnHelp, btnRestart, btnExit;
-    TextBox logBox;
+    RichTextBox logBox;            // 줄이 넘칠 때만 스크롤바가 나온다(TextBox 는 항상 보임)
     System.Windows.Forms.Timer shotTimer;
 
-    static readonly Color CHeader = Color.FromArgb(18, 44, 96);
+    // 색: 파랑은 로고에서 뽑은 하나(CBlue)만 쓰고, 눈에 띄는 색은 상태 표시(초록/노랑/빨강)와 기본 버튼뿐이다.
+    static readonly Color CLine = Color.FromArgb(214, 222, 234);
     static readonly Color CBg = Color.FromArgb(244, 246, 250);
     static readonly Color CText = Color.FromArgb(33, 44, 62);
     static readonly Color CMuted = Color.FromArgb(103, 116, 138);
@@ -174,52 +210,53 @@ class MainForm : Form
     void BuildUi()
     {
         Text = AppTitle; StartPosition = FormStartPosition.CenterScreen; FormBorderStyle = FormBorderStyle.FixedSingle;
-        MaximizeBox = false; ClientSize = new Size(520, 468); BackColor = CBg;
+        MaximizeBox = false; ClientSize = new Size(520, 464); BackColor = CBg;
         Font = new Font("맑은 고딕", 9.5f);
         try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch (Exception) { }
 
-        // 머리글
-        Panel hdr = new Panel(); hdr.Location = new Point(0, 0); hdr.Size = new Size(520, 82); hdr.BackColor = CHeader; Controls.Add(hdr);
-        PictureBox logo = new PictureBox(); logo.Location = new Point(20, 15); logo.Size = new Size(52, 52); logo.SizeMode = PictureBoxSizeMode.Zoom; logo.BackColor = CHeader;
+        // 머리글 — 배경과 같은 밝은 면. 로고(실제 브랜드)와 제목만 두고, 아래에 가는 선 하나로 구분한다.
+        PictureBox logo = new PictureBox(); logo.Location = new Point(20, 16); logo.Size = new Size(48, 48); logo.SizeMode = PictureBoxSizeMode.Zoom; logo.BackColor = CBg;
         try
         {
             using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream("logo.png")) { if (s != null) logo.Image = Image.FromStream(s); }
         }
         catch (Exception) { }
-        hdr.Controls.Add(logo);
-        Label t1 = new Label(); t1.Text = AppTitle; t1.Location = new Point(84, 12); t1.AutoSize = true; t1.ForeColor = Color.White;
-        t1.Font = new Font("맑은 고딕", 17f, FontStyle.Bold); hdr.Controls.Add(t1);
-        Label t2 = new Label(); t2.Text = "서버에 올리기 전에 납품 폴더·ZIP을 미리 검사합니다"; t2.Location = new Point(86, 50); t2.AutoSize = true;
-        t2.ForeColor = Color.FromArgb(166, 190, 224); t2.Font = new Font("맑은 고딕", 9f); hdr.Controls.Add(t2);
+        Controls.Add(logo);
+        Label t1 = new Label(); t1.Text = AppTitle; t1.Location = new Point(80, 14); t1.AutoSize = true; t1.ForeColor = CText; t1.BackColor = CBg;
+        t1.Font = new Font("맑은 고딕", 16f, FontStyle.Bold); Controls.Add(t1);
+        Label t2 = new Label(); t2.Text = "서버에 올리기 전에 납품 폴더·ZIP을 미리 검사합니다"; t2.Location = new Point(82, 46); t2.AutoSize = true;
+        t2.ForeColor = CMuted; t2.BackColor = CBg; Controls.Add(t2);
+        Panel rule = new Panel(); rule.Location = new Point(0, 80); rule.Size = new Size(520, 1); rule.BackColor = CLine; Controls.Add(rule);
 
         // 상태 카드
-        Panel card = new Panel(); card.Location = new Point(20, 100); card.Size = new Size(480, 92); card.BackColor = Color.White; Controls.Add(card);
+        Panel card = new Panel(); card.Location = new Point(20, 96); card.Size = new Size(480, 88); card.BackColor = Color.White; Controls.Add(card);
         card.Paint += delegate(object s, PaintEventArgs e)
         {
-            using (Pen pen = new Pen(Color.FromArgb(214, 222, 234))) e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
+            using (Pen pen = new Pen(CLine)) e.Graphics.DrawRectangle(pen, 0, 0, card.Width - 1, card.Height - 1);
         };
-        dot = new Label(); dot.Text = "●"; dot.Location = new Point(18, 14); dot.AutoSize = true; dot.Font = new Font("맑은 고딕", 20f); dot.BackColor = Color.White; card.Controls.Add(dot);
-        stText = new Label(); stText.Location = new Point(58, 14); stText.Size = new Size(410, 30); stText.Font = new Font("맑은 고딕", 13f, FontStyle.Bold);
+        mark = new StatusMark(); mark.Location = new Point(20, 16); card.Controls.Add(mark);
+        stText = new Label(); stText.Location = new Point(60, 16); stText.Size = new Size(408, 28); stText.Font = new Font("맑은 고딕", 12f, FontStyle.Bold);
         stText.ForeColor = CText; stText.BackColor = Color.White; card.Controls.Add(stText);
-        stDetail = new Label(); stDetail.Location = new Point(60, 46); stDetail.Size = new Size(408, 40); stDetail.ForeColor = CMuted; stDetail.BackColor = Color.White; card.Controls.Add(stDetail);
+        stDetail = new Label(); stDetail.Location = new Point(60, 46); stDetail.Size = new Size(408, 32); stDetail.ForeColor = CMuted; stDetail.BackColor = Color.White; card.Controls.Add(stDetail);
 
-        // 버튼
-        btnOpen = NewButton("검수 화면 열기", 20, 206, 480, 54, CBlue, CBlueH, Color.White, new Font("맑은 고딕", 12.5f, FontStyle.Bold));
-        btnHelp = NewButton("사용 방법", 20, 272, 236, 38, CGray, CGrayH, CText, Font);
-        btnRestart = NewButton("다시 시작", 264, 272, 236, 38, CGray, CGrayH, CText, Font);
+        // 버튼 — 눈에 띄는 것은 기본 버튼 하나뿐
+        btnOpen = NewButton("검수 화면 열기", 20, 200, 480, 48, CBlue, CBlueH, Color.White, new Font("맑은 고딕", 12f, FontStyle.Bold));
+        btnHelp = NewButton("사용 방법", 20, 260, 236, 36, CGray, CGrayH, CText, Font);
+        btnRestart = NewButton("다시 시작", 264, 260, 236, 36, CGray, CGrayH, CText, Font);
         btnOpen.Click += delegate { OpenBrowser(); };
         btnHelp.Click += delegate { OpenHelp(); };
         btnRestart.Click += delegate { RestartServer(); };
 
         // 진행 상황
-        Label lblLog = new Label(); lblLog.Text = "진행 상황"; lblLog.Location = new Point(20, 326); lblLog.AutoSize = true; lblLog.ForeColor = CMuted; Controls.Add(lblLog);
-        logBox = new TextBox(); logBox.Location = new Point(20, 348); logBox.Size = new Size(480, 74); logBox.Multiline = true; logBox.ReadOnly = true; logBox.ScrollBars = ScrollBars.Vertical;
-        logBox.BackColor = Color.White; logBox.ForeColor = CText; logBox.BorderStyle = BorderStyle.FixedSingle; logBox.Font = new Font("맑은 고딕", 8.5f); Controls.Add(logBox);
+        Label lblLog = new Label(); lblLog.Text = "진행 상황"; lblLog.Location = new Point(20, 312); lblLog.AutoSize = true; lblLog.ForeColor = CMuted; Controls.Add(lblLog);
+        logBox = new RichTextBox(); logBox.Location = new Point(20, 332); logBox.Size = new Size(480, 72); logBox.ReadOnly = true; logBox.ScrollBars = RichTextBoxScrollBars.Vertical;
+        logBox.DetectUrls = false; logBox.WordWrap = true; logBox.TabStop = false;
+        logBox.BackColor = Color.White; logBox.ForeColor = CText; logBox.BorderStyle = BorderStyle.FixedSingle; logBox.Font = new Font("맑은 고딕", 9f); Controls.Add(logBox);
 
         // 바닥
-        Label foot = new Label(); foot.Text = "이 PC에서만 열리며, 검사하는 파일은 PC 밖으로 나가지 않습니다."; foot.Location = new Point(20, 436); foot.AutoSize = true; foot.ForeColor = CMuted;
-        foot.Font = new Font("맑은 고딕", 8.5f); Controls.Add(foot);
-        btnExit = NewButton("프로그램 종료", 390, 430, 110, 30, CGray, CGrayH, CText, new Font("맑은 고딕", 9f));
+        Label foot = new Label(); foot.Text = "이 PC에서만 열리며, 검사하는 파일은 PC 밖으로 나가지 않습니다."; foot.Location = new Point(20, 428); foot.AutoSize = true; foot.ForeColor = CMuted;
+        foot.Font = new Font("맑은 고딕", 9f); Controls.Add(foot);
+        btnExit = NewButton("프로그램 종료", 384, 420, 116, 32, CGray, CGrayH, CText, new Font("맑은 고딕", 9f));
         btnExit.Click += delegate { Close(); };
 
         ApplyState("starting", null);
@@ -230,17 +267,17 @@ class MainForm : Form
         switch (state)
         {
             case "starting":
-                dot.ForeColor = Color.FromArgb(230, 160, 0); stText.Text = "검수 프로그램을 시작하는 중…";
+                mark.State = "starting"; mark.Invalidate(); stText.Text = "검수 프로그램을 시작하는 중입니다";
                 stDetail.Text = "잠시만 기다려 주세요.";
                 SetEnabled(btnOpen, false); SetEnabled(btnRestart, false); SetEnabled(btnHelp, true); SetEnabled(btnExit, true);
                 break;
             case "running":
-                dot.ForeColor = Color.FromArgb(34, 165, 90); stText.Text = "검수 프로그램이 실행 중입니다";
-                stDetail.Text = "‘검수 화면 열기’를 누르면 브라우저에서 검수 화면이 열립니다.\r\n주소:  " + url;
+                mark.State = "running"; mark.Invalidate(); stText.Text = "검수 프로그램이 실행 중입니다";
+                stDetail.Text = "브라우저에서 검수 화면이 열립니다.\r\n주소 " + url;
                 SetEnabled(btnOpen, true); SetEnabled(btnRestart, true); SetEnabled(btnHelp, true); SetEnabled(btnExit, true);
                 break;
             default: // stopped
-                dot.ForeColor = Color.FromArgb(205, 66, 60); stText.Text = "검수 프로그램이 멈췄습니다";
+                mark.State = "stopped"; mark.Invalidate(); stText.Text = "검수 프로그램이 멈췄습니다";
                 stDetail.Text = string.IsNullOrEmpty(detail) ? "‘다시 시작’을 눌러 보세요." : detail;
                 SetEnabled(btnOpen, false); SetEnabled(btnRestart, true); SetEnabled(btnHelp, true); SetEnabled(btnExit, true);
                 break;
@@ -392,9 +429,12 @@ class MainForm : Form
             shotTimer.Stop();
             try
             {
+                // 화면에서 직접 복사한다(DrawToBitmap 은 RichTextBox 안의 글자를 그리지 못한다)
+                TopMost = true; Activate();
+                Application.DoEvents(); Thread.Sleep(300);
                 using (Bitmap bmp = new Bitmap(Width, Height))
                 {
-                    DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
+                    using (Graphics g = Graphics.FromImage(bmp)) g.CopyFromScreen(Left, Top, 0, 0, bmp.Size);
                     bmp.Save(shotPath, System.Drawing.Imaging.ImageFormat.Png);
                 }
             }
