@@ -152,6 +152,12 @@ const server = http.createServer(async (req, res) => {
             res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
             return res.end(indexHtml);
         }
+        // 버전·패치노트 — changelog.json(최신이 맨 앞)을 그대로 돌려준다. 파일이 없거나 깨졌으면 빈 목록.
+        if (req.method === 'GET' && url.pathname === '/api/changelog') {
+            let list = [];
+            try { const j = JSON.parse(fs.readFileSync(path.join(__dirname, 'changelog.json'), 'utf8')); if (Array.isArray(j)) list = j; } catch (e) { /* 없음 */ }
+            return sendJson(res, 200, list);
+        }
         if (req.method === 'POST' && url.pathname === '/api/pick') {
             const { type } = await readBody(req);
             return sendJson(res, 200, { path: await pickPath(type === 'zip' ? 'zip' : 'folder') });

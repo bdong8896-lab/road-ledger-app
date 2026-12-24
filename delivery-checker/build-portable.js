@@ -53,7 +53,7 @@ const MODULES = ['iconv-lite', 'proj4', 'adm-zip', 'exceljs', 'unzipper']; // un
 const UI_FILES = ['activate.html', 'index.html', 'ledger.html', 'map.html'];
 const PROTECTED_FILES = [
     'delivery-checker/server.js', 'delivery-checker/checker.js', 'delivery-checker/mapData.js',
-    'delivery-checker/license.js', 'delivery-checker/schema-snapshot.json', 'server/watermark.json',
+    'delivery-checker/license.js', 'delivery-checker/schema-snapshot.json', 'delivery-checker/changelog.json', 'server/watermark.json',
     ...(process.argv.includes('--legacy') ? [] : ['delivery-checker/license/public-key.json', 'delivery-checker/license/machine-id.js']),
     ...UI_FILES.map((f) => 'delivery-checker/public/' + f),
     ...LIB_FILES.map((f) => 'server/lib/' + f),
@@ -102,7 +102,7 @@ function collectModules(names) {
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
 
-for (const f of ['server.js', 'checker.js', 'mapData.js', 'license.js', 'schema-snapshot.json']) copy(path.join(__dirname, f), path.join(appDir, 'delivery-checker', f));
+for (const f of ['server.js', 'checker.js', 'mapData.js', 'license.js', 'schema-snapshot.json', 'changelog.json']) copy(path.join(__dirname, f), path.join(appDir, 'delivery-checker', f));
 copy(path.join(__dirname, 'public'), path.join(appDir, 'delivery-checker', 'public'));
 copy(path.join(repo, 'public', 'vendor', 'xlsx.full.min.js'), path.join(appDir, 'delivery-checker', 'public', 'vendor', 'xlsx.full.min.js')); // 조서 화면의 엑셀 해석 라이브러리
 copy(path.join(repo, 'public', 'data', 'managing_agencies.json'), path.join(appDir, 'delivery-checker', 'data', 'managing_agencies.json')); // 조서의 관리기관 이름
