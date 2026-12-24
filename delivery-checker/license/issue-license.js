@@ -1,10 +1,10 @@
 // 검수 프로그램 PC별 활성화 코드 발급 도구 — 관리자 PC에서만 실행한다(받는 쪽 패키지에는 들어가지 않는다).
 //
 //   처음 한 번(키 만들기):   node issue-license.js --init
-//   PC별 활성화 코드 발급:   node issue-license.js <신청코드> [--days 180] [--name 메모]
+//   PC별 활성화 코드 발급:   node issue-license.js <신청코드> [--days N] [--name 메모]
 //
 // 신청 코드는 받는 쪽이 처음 실행했을 때 화면에 뜨는 XXXXX-XXXXX-XXXXX-XXXXX 입니다.
-// --days 0 은 기한 없음. 기본은 180일. --name 은 누구에게 줬는지 적어 두는 메모(발급 기록에만 남는다).
+// 기본은 기한 없음(그 PC에서 계속 사용). 기간을 두려면 --days 180 처럼 일 수를 준다. --name 은 누구에게 줬는지 적어 두는 메모(발급 기록에만 남는다).
 //
 // 비밀키(private.pem)는 저장소 밖 — 기본 %USERPROFILE%\.road-ledger-license\ (환경변수 LICENSE_KEY_DIR 로 바꿀 수 있음)에
 // 만든다. 절대 git 에 올리거나 남에게 주지 마세요. 잃어버리면 새 활성화 코드를 만들 수 없고(키를 새로 만들어 프로그램을 다시
@@ -66,9 +66,9 @@ const args = process.argv.slice(2);
 if (args.includes('--init')) init();
 else {
     const flag = (n) => { const i = args.indexOf(n); return i >= 0 ? args[i + 1] : undefined; };
-    const days = flag('--days') !== undefined ? Number(flag('--days')) : 180;
+    const days = flag('--days') !== undefined ? Number(flag('--days')) : 0; // 기본: 기한 없음
     if (!Number.isInteger(days) || days < 0) die('--days 는 0 이상의 정수여야 합니다(0 = 기한 없음).');
     const code = args.find((a, i) => !a.startsWith('--') && !['--days', '--name'].includes(args[i - 1]));
-    if (!code) die('사용법:\n  node issue-license.js --init\n  node issue-license.js <신청코드> [--days 180] [--name 메모]');
+    if (!code) die('사용법:\n  node issue-license.js --init\n  node issue-license.js <신청코드> [--days N] [--name 메모]');
     issue(code, days, flag('--name'));
 }
