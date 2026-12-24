@@ -387,6 +387,8 @@ async function runBulkConfirm(job, ctx) {
             }
         }
 
+        const originalsInfo = originalsArchived && !originalsArchived.failed ? { files: originalsArchived.files, bytes: originalsArchived.bytes } : null;
+
         // 마무리: 실패한 노선이 없을 때만 임시 작업 폴더와 서버 사전업로드 원본 폴더를 지운다(실패가 있으면 다시 시도할 수 있게 남긴다).
         job.stage = '마무리 중';
         let incomingSource = null;
@@ -415,7 +417,7 @@ async function runBulkConfirm(job, ctx) {
             const anySaved = routeResults.some((r) => r.ok) || sectorsInserted > 0 || drawingsAuto.matchedCount > 0;
             await batchLib.finishBatch(batchId, {
                 status: anySaved ? 'applied' : 'failed', summary,
-                detail: { ...totals, sectorsInserted, sectorsSkipped, routes: routeResults, originals: originalsArchived && !originalsArchived.failed ? { files: originalsArchived.files, bytes: originalsArchived.bytes } : null },
+                detail: { ...totals, sectorsInserted, sectorsSkipped, routes: routeResults, originals: originalsInfo },
             });
         }
 
@@ -425,7 +427,7 @@ async function runBulkConfirm(job, ctx) {
             facilityFilesAttached: totals.facilityFilesAttached, facilityFilesUnmatched, drawingFilesAttached: totals.drawingFilesAttached,
             sectorsInserted, sectorsSkipped, sectorsFailed,
             incomingFolderRemoved: !!incomingSource,
-            originalsArchived: originalsArchived && !originalsArchived.failed ? { files: originalsArchived.files, bytes: originalsArchived.bytes } : null,
+            originalsArchived: originalsInfo,
             originalsArchiveFailed: !!(originalsArchived && originalsArchived.failed),
             drawingsAuto,
             routes: routeResults, failedRoutes,
