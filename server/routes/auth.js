@@ -301,14 +301,14 @@ router.get('/reauth-status', requireAdmin, (req, res) => {
 });
 
 // 지도 하단 저작권 문구 — 로그인한 계정의 관할 지자체 영문명으로 만든다
-// (예: "copyright © 2026 HWASEONG CITY. All Rights Reserved."). 관할이 없는(전체) 계정은
+// (예: "Copyright © 2026 HWASEONG CITY. All Rights Reserved."). 관할이 없는(전체) 계정은
 // .env의 SITE_COPYRIGHT(배포처 기본 문구)를 쓰고, 그것도 없으면 빈 값(화면에 표시 안 함).
 router.get('/site-info', (req, res) => {
     const user = req.session && req.session.user;
     if (!user) return res.json({ copyright: '' });
     const nameEn = user.sigunguCode ? regionNameEn(user.sigunguCode) : null;
     const year = new Date(Date.now() + 9 * 3600 * 1000).getUTCFullYear(); // 한국시간 기준 연도
-    res.json({ copyright: nameEn ? `copyright © ${year} ${nameEn}. All Rights Reserved.` : config.siteCopyright });
+    res.json({ copyright: nameEn ? `Copyright © ${year} ${nameEn}. All Rights Reserved.` : config.siteCopyright });
 });
 
 // 관리자 전용: 다른 계정의 비밀번호 재설정(분실 대응). 관리자가 임시 비밀번호를 정해

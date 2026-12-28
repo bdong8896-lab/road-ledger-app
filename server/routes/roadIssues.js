@@ -16,10 +16,50 @@ const router = express.Router();
 const CATEGORIES = ['도로구조(점용 등) 현황', '도로 보수 현황', '시설물 보수 현황'];
 const STATUSES = ['공사중', '준공완료', '민원제기', '소송', '행정명령', '기타'];
 const EDITABLE_FIELDS = ['category', 'team', 'status', 'title', 'content'];
+// 처리 흐름 관리용 추가 컬럼(담당자·처리기한). 서버를 켠 뒤 처음 요청 때 한 번 만들어 두고, 만들 수 없으면(권한 등) 이 두 칸만 빼고 동작한다.
+const FLOW_FIELDS = ['assignee', 'due_date'];
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+let flowColsPromise = null;
+function ensureFlowColumns() {
+    if (!flowColsPromise) {
+        flowColsPromise = pool
+            .query('ALTER TABLE road_issues ADD COLUMN IF NOT EXISTS assignee VARCHAR(50), ADD COLUMN IF NOT EXISTS due_date DATE')
+            .then(() => true)
+            .catch(async (e) => {
+                try {
+                    const { rows } = await pool.query(
+                        `SELECT column_name FROM information_schema.columns WHERE table_name = 'road_issues' AND column_name = ANY($1)`, [FLOW_FIELDS]
+                    );
+                    if (rows.length === FLOW_FIELDS.length) return true;
+                } catch (e2) { /* 아래 경고로 */ }
+                console.warn('[road-issues] 담당자·처리기한 칸을 만들지 못해 이 두 칸 없이 동작합니다. server/db/schema.sql 을 적용하세요:', e.message);
+                return false;
+            });
+    }
+    return flowColsPromise;
+}
+// 조회 SQL에 끼우는 조각 — 칸이 없으면 빈 값으로 채워 응답 모양을 같게 한다.
+function flowSelect(hasFlow, alias) {
+    const a = alias ? alias + '.' : '';
+    return hasFlow
+        ? `, ${a}assignee AS assignee, to_char(${a}due_date, 'YYYY-MM-DD') AS due_date`
+        : ', NULL::text AS assignee, NULL::text AS due_date';
+}
+// RETURNING * / SELECT * 결과의 due_date(DATE → JS Date)를 'YYYY-MM-DD' 글자로 맞춘다.
+function normRecord(r) {
+    if (r && r.due_date instanceof Date) {
+        const d = r.due_date;
+        r.due_date = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    }
+    return r;
+}
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024 } });
 
 router.use(requireAuth);
+router.use(async (req, res, next) => {
+    try { req.hasFlowCols = await ensureFlowColumns(); next(); } catch (e) { next(e); }
+});
 
 function outsideJurisdiction(userSigungu, rowSigungu) {
     return !!userSigungu && !!rowSigungu && userSigungu !== rowSigungu;
@@ -35,6 +75,10 @@ function validateBody(body) {
         return `알 수 없는 처리현황입니다: ${body.status}`;
     }
     if (!body.title || !String(body.title).trim()) return '제목을 입력해주세요.';
+    if (body.due_date !== undefined && body.due_date !== null && body.due_date !== '') {
+        if (!DATE_RE.test(String(body.due_date)) || Number.isNaN(Date.parse(body.due_date))) return '처리기한을 정확히 입력하세요.';
+    }
+    if (body.assignee && String(body.assignee).length > 50) return '담당자는 50자까지 입력할 수 있습니다.';
     return null;
 }
 
@@ -42,7 +86,7 @@ function validateBody(body) {
 router.get('/tree', async (req, res) => {
     const userSigungu = req.session.user.sigunguCode;
     const { rows } = await pool.query(
-        `SELECT id, category, title, status, sigungu_code, geom, geom->>'type' AS geom_type FROM road_issues ORDER BY created_at DESC`
+        `SELECT id, category, title, status, sigungu_code, geom, geom->>'type' AS geom_type${flowSelect(req.hasFlowCols)} FROM road_issues ORDER BY created_at DESC`
     );
     const visible = rows.filter((r) => !outsideJurisdiction(userSigungu, r.sigungu_code));
 
@@ -51,6 +95,7 @@ router.get('/tree', async (req, res) => {
         if (!byCategory.has(row.category)) byCategory.set(row.category, []);
         byCategory.get(row.category).push({
             id: row.id, title: row.title, status: row.status, geomType: row.geom_type, geom: row.geom,
+            assignee: row.assignee || null, dueDate: row.due_date || null,
         });
     }
 
@@ -63,7 +108,7 @@ router.get('/tree', async (req, res) => {
 router.get('/geojson', async (req, res) => {
     const userSigungu = req.session.user.sigunguCode;
     const { rows } = await pool.query(
-        `SELECT id, category, team, status, title, content, geom, sigungu_code, created_at
+        `SELECT id, category, team, status, title, content, geom, sigungu_code, created_at${flowSelect(req.hasFlowCols)}
          FROM road_issues ORDER BY created_at DESC`
     );
     let visible = rows.filter((r) => !outsideJurisdiction(userSigungu, r.sigungu_code));
@@ -81,7 +126,7 @@ router.get('/geojson', async (req, res) => {
         geometry: toExportCrs(r.geom),
         properties: {
             id: r.id, category: r.category, team: r.team, status: r.status,
-            title: r.title, content: r.content, created_at: r.created_at,
+            title: r.title, content: r.content, assignee: r.assignee, due_date: r.due_date, created_at: r.created_at,
         },
     }));
 
@@ -91,7 +136,7 @@ router.get('/geojson', async (req, res) => {
 
 router.get('/:id', async (req, res) => {
     const { rows } = await pool.query('SELECT * FROM road_issues WHERE id = $1', [req.params.id]);
-    const record = rows[0];
+    const record = normRecord(rows[0]);
     if (!record) return res.json({ record: null });
     if (outsideJurisdiction(req.session.user.sigunguCode, record.sigungu_code)) {
         return res.json({ record: null });
@@ -108,15 +153,23 @@ router.post('/', async (req, res) => {
     const userId = req.session.user.id;
     const userSigungu = req.session.user.sigunguCode;
 
+    const values = [
+        body.category, body.team || null, body.status || '민원제기', body.title, body.content || null,
+        JSON.stringify(body.geom), userSigungu || null, userId,
+    ];
+    let flowCols = '';
+    let flowVals = '';
+    if (req.hasFlowCols) {
+        values.push(String(body.assignee || '').trim() || null, body.due_date || null);
+        flowCols = ', assignee, due_date';
+        flowVals = `, $${values.length - 1}, $${values.length}`;
+    }
     const { rows } = await pool.query(
-        `INSERT INTO road_issues (category, team, status, title, content, geom, sigungu_code, created_by, updated_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8) RETURNING *`,
-        [
-            body.category, body.team || null, body.status || '민원제기', body.title, body.content || null,
-            JSON.stringify(body.geom), userSigungu || null, userId,
-        ]
+        `INSERT INTO road_issues (category, team, status, title, content, geom, sigungu_code, created_by, updated_by${flowCols})
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8${flowVals}) RETURNING *`,
+        values
     );
-    res.status(201).json({ record: rows[0] });
+    res.status(201).json({ record: normRecord(rows[0]) });
 });
 
 router.put('/:id', async (req, res) => {
@@ -132,8 +185,9 @@ router.put('/:id', async (req, res) => {
     if (err) return res.status(400).json({ error: err });
 
     const userId = req.session.user.id;
-    const setClauses = EDITABLE_FIELDS.map((f, i) => `${f} = $${i + 2}`);
-    const values = [id, ...EDITABLE_FIELDS.map((f) => (body[f] === undefined ? null : body[f]))];
+    const fields = req.hasFlowCols ? [...EDITABLE_FIELDS, ...FLOW_FIELDS] : EDITABLE_FIELDS;
+    const setClauses = fields.map((f, i) => `${f} = $${i + 2}`);
+    const values = [id, ...fields.map((f) => (body[f] === undefined || body[f] === '' ? null : body[f]))];
     let geomClause = '';
     if (body.geom) {
         values.push(JSON.stringify(body.geom));
@@ -145,7 +199,7 @@ router.put('/:id', async (req, res) => {
          WHERE id = $1 RETURNING *`,
         [...values, userId]
     );
-    res.json({ record: rows[0] });
+    res.json({ record: normRecord(rows[0]) });
 });
 
 // 삭제는 관리자만 — road_sections와 동일한 정책. 프론트 admin-mode는 UI 노출만

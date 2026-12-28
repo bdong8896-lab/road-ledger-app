@@ -1,12 +1,12 @@
 // 시설물별 점검·보수 이력과 변경 이력.
-//   점검·보수 이력 : 시설물(table + rdid)마다 점검/보수 기록을 쌓는다(facility_maintenance). 보기는 모두, 추가·수정·삭제는 관리자(편집 모드)만.
+//   점검·보수 이력 : 시설물(table + rdid)마다 점검/보수 기록을 쌓는다(facility_maintenance). 보기·추가는 로그인한 모두(편집 모드 불필요), 수정·삭제는 관리자 또는 그 기록을 쓴 본인만.
 //                    기록을 바꾸면 변경·접속 이력(audit_log)에도 남는다.
 //   변경 이력      : 그 시설물에 일어난 일을 시간 순으로 모아 보여 준다 — 점검·보수 기록 변경, 사진·보고서 올리기/삭제(audit_log),
 //                    일괄등록으로 새로 들어오거나 값이 바뀐 것(bulk_import_snapshots, 보관 기간 안의 것만).
 // table 이름은 GOV_LAYER_MAP에 있는 시설물 테이블만 받아 SQL에 쓴다. 다른 시군구의 시설물은 보이지도 바꿀 수도 없다.
 const express = require('express');
 const pool = require('../db');
-const { requireAuth, requireAdmin } = require('../middleware/requireAuth');
+const { requireAuth } = require('../middleware/requireAuth');
 const { GOV_LAYER_MAP } = require('../lib/govLayerMap');
 const { getTableLabels } = require('../lib/schemaLabels');
 const { logAction, clientIp } = require('../lib/auditLog');
@@ -38,7 +38,7 @@ async function findFacility(table, rdid, user) {
 }
 
 const SELECT_COLS = `id, facility_table, facility_rdid, kind, to_char(performed_on, 'YYYY-MM-DD') AS performed_on, result, title, detail,
-    cost_won, contractor, to_char(next_due, 'YYYY-MM-DD') AS next_due, created_by_name, updated_by_name, created_at, updated_at`;
+    cost_won, contractor, to_char(next_due, 'YYYY-MM-DD') AS next_due, created_by, created_by_name, updated_by_name, created_at, updated_at`;
 
 // 요청 본문을 검사해서 저장할 값으로 만든다. 문제가 있으면 { error }.
 function parseRecord(body) {
@@ -86,8 +86,10 @@ router.get('/maintenance', async (req, res) => {
     });
 });
 
-// ---- 추가 / 수정 / 삭제 (관리자 · 편집 모드) ----
-router.post('/maintenance', requireAdmin, async (req, res) => {
+// ---- 추가 (로그인한 누구나) / 수정 · 삭제 (관리자 또는 쓴 본인) ----
+// 점검·보수는 현장에서 바로 남기는 일상 업무라 편집 모드(관리자 전용 도구)를 켜지 않아도 기록을 추가할 수 있다.
+// 이미 쓴 기록을 고치거나 지우는 것은 관리자와 그 기록을 쓴 본인만 하고, 모든 변경은 변경·접속 이력에 남는다.
+router.post('/maintenance', async (req, res) => {
     const facility = await findFacility(String(req.body.table || '').trim(), String(req.body.rdid || '').trim(), req.session.user);
     if (!facility) return res.status(404).json({ error: '시설물을 찾을 수 없거나 관할 밖입니다.' });
     const parsed = parseRecord(req.body);
@@ -116,10 +118,15 @@ async function loadOwned(req, res) {
     const { rows } = await pool.query(`SELECT ${SELECT_COLS}, sigungu_code FROM facility_maintenance WHERE id = $1`, [id]); // 날짜는 문자열(YYYY-MM-DD)로 — Date 객체로 받으면 이력에 시간대가 섞여 저장된다
     const row = rows[0];
     if (!row || outsideJurisdiction(req.session.user.sigunguCode, row.sigungu_code)) { res.status(404).json({ error: '기록을 찾을 수 없습니다.' }); return null; }
+    const u = req.session.user;
+    if (u.role !== 'admin' && String(row.created_by) !== String(u.id)) {
+        res.status(403).json({ error: '내가 쓴 기록만 고치거나 지울 수 있습니다. 다른 사람의 기록은 관리자에게 요청하세요.' });
+        return null;
+    }
     return row;
 }
 
-router.put('/maintenance/:id', requireAdmin, async (req, res) => {
+router.put('/maintenance/:id', async (req, res) => {
     const old = await loadOwned(req, res);
     if (!old) return;
     const parsed = parseRecord(req.body);
@@ -146,7 +153,7 @@ router.put('/maintenance/:id', requireAdmin, async (req, res) => {
     res.json({ item: rows[0] });
 });
 
-router.delete('/maintenance/:id', requireAdmin, async (req, res) => {
+router.delete('/maintenance/:id', async (req, res) => {
     const old = await loadOwned(req, res);
     if (!old) return;
     await pool.query('DELETE FROM facility_maintenance WHERE id = $1', [old.id]);

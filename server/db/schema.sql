@@ -211,6 +211,10 @@ CREATE TABLE IF NOT EXISTS road_issues (
     updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+-- 처리 흐름 관리용: 담당자와 처리기한(처리현황이 '준공완료'가 아닌데 기한이 지나면 "기한 초과"로 본다).
+-- routes/roadIssues.js 가 서버를 켤 때 같은 문장을 한 번 실행해 두므로 따로 적용하지 않아도 된다.
+ALTER TABLE road_issues ADD COLUMN IF NOT EXISTS assignee VARCHAR(50);
+ALTER TABLE road_issues ADD COLUMN IF NOT EXISTS due_date DATE;
 CREATE INDEX IF NOT EXISTS idx_road_issues_category ON road_issues(category);
 CREATE INDEX IF NOT EXISTS idx_road_issues_sigungu ON road_issues(sigungu_code);
 

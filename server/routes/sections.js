@@ -219,15 +219,21 @@ function outsideJurisdiction(userSigungu, rowSigungu) {
 // 각 항목은 실패해도 0으로 처리한다. '/:rdid'보다 먼저 등록해야 이 경로가
 // rdid로 잘못 매칭되지 않는다.
 router.get('/facility-counts', async (req, res) => {
-    const roadRankName = (req.query.road_rank_name || '').trim();
-    const roadRankCode = await rankCodeFor(roadRankName, req.query.route_no, req.session.user);
-    const routeNo = (req.query.route_no || '').trim();
-    const sect = (req.query.sect || '').trim();
-    if (!roadRankCode || !routeNo) return res.json({ counts: {} });
+    const counts = await facilityCountsFor(req.session.user, req.query.road_rank_name, req.query.route_no, req.query.sect);
+    res.json({ counts });
+});
+
+// 부속시설 종류별 개수 — 구간(또는 노선) 하나. 조회할 수 없으면 빈 객체.
+async function facilityCountsFor(user, roadRankNameRaw, routeNoRaw, sectRaw) {
+    const roadRankName = (roadRankNameRaw || '').trim();
+    const roadRankCode = await rankCodeFor(roadRankName, routeNoRaw, user);
+    const routeNo = (routeNoRaw || '').trim();
+    const sect = (sectRaw || '').trim();
+    if (!roadRankCode || !routeNo) return {};
 
     let where = sect ? 'road_rank = $1 AND road_no = $2 AND sect = $3' : 'road_rank = $1 AND road_no = $2';
     const params = sect ? [roadRankCode, routeNo, sect] : [roadRankCode, routeNo];
-    where = withJurisdiction(req.session.user, where, params);
+    where = withJurisdiction(user, where, params);
 
     // 한 번의 조회로 35종을 다 센다(아래 facilityTablesWith 주석 참고). 묶은 조회를 못 쓰는 상황이면 예전처럼 종류별로 센다.
     const needed = ['road_rank', 'road_no', 'sect'].concat(params.length > (sect ? 3 : 2) ? ['sigungu_code'] : []);
@@ -240,7 +246,7 @@ router.get('/facility-counts', async (req, res) => {
                 const { rows } = await pool.query(sql, params);
                 for (const row of rows) counts[FACILITY_LABEL_BY_TABLE[row.tbl]] = Number(row.cnt);
             }
-            return res.json({ counts });
+            return counts;
         } catch (e) {
             console.warn('[facility-counts] 묶음 조회 실패 — 종류별 조회로 대신합니다:', e.message);
         }
@@ -256,8 +262,8 @@ router.get('/facility-counts', async (req, res) => {
             }
         })
     );
-    res.json({ counts: Object.fromEntries(entries) });
-});
+    return Object.fromEntries(entries);
+}
 
 // 선택한 구간을 500m 단위로 미리 끊어둔 조각들(road_sectors, 실측 SHP 적재분)을
 // 돌려준다 — 지도에서 노선에 마우스오버했을 때 "지금 가리키는 500m 구간"을
@@ -788,11 +794,170 @@ router.get('/tree', async (req, res) => {
 router.get('/all-geoms', async (req, res) => {
     const userSigungu = req.session.user.sigunguCode;
     const grade = typeof req.query.grade === 'string' ? req.query.grade.trim() : '';
+    // 지도 주제도(도로종류·준공연도·연장·폭원 기준 색칠)가 쓰도록 구간 속성도 같이 보낸다.
+    const cols = `rdid, geom, sigungu_code, road_rank_code, road_rank_name, route_no, route_name, sect, length_m, width_m, lane_count, pavement_type,
+        to_char(completion_date, 'YYYY-MM-DD') AS completion_date`;
     const { rows } = grade
-        ? await pool.query('SELECT rdid, geom, sigungu_code FROM road_sections WHERE geom IS NOT NULL AND road_rank_name = $1', [grade])
-        : await pool.query('SELECT rdid, geom, sigungu_code FROM road_sections WHERE geom IS NOT NULL');
+        ? await pool.query(`SELECT ${cols} FROM road_sections WHERE geom IS NOT NULL AND road_rank_name = $1`, [grade])
+        : await pool.query(`SELECT ${cols} FROM road_sections WHERE geom IS NOT NULL`);
     const visible = rows.filter((r) => !outsideJurisdiction(userSigungu, r.sigungu_code));
-    res.json({ items: visible.map((r) => ({ rdid: r.rdid, geom: r.geom })) });
+    res.json({
+        items: visible.map((r) => ({
+            rdid: r.rdid, geom: r.geom, sigungu_code: r.sigungu_code, road_rank_code: r.road_rank_code, road_rank_name: r.road_rank_name,
+            route_no: r.route_no, route_name: r.route_name, sect: r.sect,
+            length_m: r.length_m == null ? null : Number(r.length_m), width_m: r.width_m == null ? null : Number(r.width_m),
+            lane_count: r.lane_count, pavement_type: r.pavement_type, completion_date: r.completion_date,
+        })),
+    });
+});
+
+// ---- 점검·보수 현황(구간 단위) ----
+// facility_maintenance(시설물 점검·보수 기록)를 시설물이 속한 구간(도로종류코드+노선번호+구간번호, 시군구)별로 모아
+// "최근 점검일 · 점검 예정일이 지난 시설물 수 · 보수가 남은 시설물 수"를 만든다. 지도 주제도(점검 경과 색칠)와 구간 요약 카드가 쓴다.
+// 점검 예정일 판단: 시설물의 가장 최근 기록 가운데 다음 점검 예정일이 적힌 것을 기준으로 하고,
+// 그 기록 뒤에 점검을 다시 했으면(예정일이 지났더라도) 이미 처리된 것으로 본다. 보수는 가장 최근 보수 기록이 예정·진행중이면 "남은 것"이다.
+function todayYmd() {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+const GOV_PK_BY_TABLE = Object.fromEntries(Object.values(GOV_LAYER_MAP).map((l) => [l.table, l.pkColumn]));
+async function inspectionStatsBySection(user, onlyKey) {
+    const tables = await facilityTablesWith(['road_rank', 'road_no', 'sect']);
+    if (!tables || !tables.length) return new Map();
+    const params = [];
+    const conds = [];
+    if (user && user.sigunguCode) { params.push(user.sigunguCode); conds.push(`(m.sigungu_code = $${params.length} OR m.sigungu_code IS NULL)`); }
+    if (onlyKey) {
+        params.push(onlyKey.road_rank, onlyKey.road_no, onlyKey.sect);
+        conds.push(`t.road_rank = $${params.length - 2} AND t.road_no = $${params.length - 1} AND t.sect = $${params.length}`);
+    }
+    const extra = conds.length ? ' AND ' + conds.join(' AND ') : '';
+    const sql = tables.map((t) =>
+        `SELECT '${t}' AS tbl, m.facility_rdid, m.sigungu_code AS sg, t.road_rank AS rr, t.road_no AS rn, t.sect AS sc, m.id, m.kind, m.result,
+                to_char(m.performed_on, 'YYYY-MM-DD') AS performed_on, to_char(m.next_due, 'YYYY-MM-DD') AS next_due
+         FROM facility_maintenance m JOIN ${t} t ON t.${GOV_PK_BY_TABLE[t] || 'rdid'} = m.facility_rdid
+         WHERE m.facility_table = '${t}'${extra}`
+    ).join(' UNION ALL ');
+    let rows;
+    try { ({ rows } = await pool.query(sql, params)); } catch (e) {
+        console.warn('[inspection-stats] 조회 실패:', e.message);
+        return new Map();
+    }
+
+    // 시설물별로 모아 최신 기록부터 본다
+    const byFacility = new Map();
+    for (const r of rows) {
+        const k = `${r.tbl}|${r.facility_rdid}`;
+        if (!byFacility.has(k)) byFacility.set(k, []);
+        byFacility.get(k).push(r);
+    }
+    const today = todayYmd();
+    const out = new Map();
+    for (const recs of byFacility.values()) {
+        recs.sort((a, b) => (a.performed_on < b.performed_on ? 1 : a.performed_on > b.performed_on ? -1 : Number(b.id) - Number(a.id)));
+        const head = recs[0];
+        const key = `${head.sg || ''}|${head.rr}|${head.rn}|${head.sc}`;
+        if (!out.has(key)) {
+            out.set(key, { sigungu_code: head.sg || null, road_rank: head.rr, road_no: head.rn, sect: head.sc,
+                lastInspection: null, lastResult: null, inspectedFacilities: 0, overdue: 0, nextDue: null, repairOpen: 0 });
+        }
+        const st = out.get(key);
+        const lastInsp = recs.find((r) => r.kind === '점검');
+        if (lastInsp) {
+            st.inspectedFacilities++;
+            if (!st.lastInspection || lastInsp.performed_on > st.lastInspection) { st.lastInspection = lastInsp.performed_on; st.lastResult = lastInsp.result || null; }
+        }
+        const dueRec = recs.find((r) => r.next_due);
+        if (dueRec) {
+            const covered = lastInsp && lastInsp.performed_on > dueRec.performed_on;
+            if (!covered) {
+                if (dueRec.next_due < today) st.overdue++;
+                else if (!st.nextDue || dueRec.next_due < st.nextDue) st.nextDue = dueRec.next_due;
+            }
+        }
+        const lastRepair = recs.find((r) => r.kind === '보수');
+        if (lastRepair && (lastRepair.result === '예정' || lastRepair.result === '진행중')) st.repairOpen++;
+    }
+    return out;
+}
+
+// 모든 구간의 점검·보수 현황(지도 주제도용). 항목 하나가 구간 하나(시군구+도로종류코드+노선번호+구간번호)다.
+router.get('/inspection-overview', async (req, res) => {
+    const stats = await inspectionStatsBySection(req.session.user, null);
+    res.json({ items: [...stats.values()] });
+});
+
+// 구간에 속한 시설물의 점검·보수 기록 목록(최신순) — 구간 요약 카드가 목록으로 보여 주고, 누르면 그 시설물 위치로 이동한다.
+// 시설물 종류마다 테이블이 달라 종류별로 따로 조회해 합친다(위치(geom)가 없는 테이블은 조용히 건너뛴다).
+async function maintenanceListFor(sec) {
+    const tables = await facilityTablesWith(['road_rank', 'road_no', 'sect']);
+    if (!tables || !tables.length) return { total: 0, items: [] };
+    const per = await Promise.all(tables.map(async (t) => {
+        const params = [sec.road_rank_code, sec.route_no, sec.sect];
+        let sg = '';
+        if (sec.sigungu_code) { params.push(sec.sigungu_code); sg = ` AND (m.sigungu_code = $4 OR m.sigungu_code IS NULL)`; }
+        const nameField = FACILITY_NAME_FIELD[t];
+        const nameCol = nameField ? `t.${nameField} AS facility_name` : 'NULL AS facility_name';
+        try {
+            const { rows } = await pool.query(
+                `SELECT m.id, m.facility_rdid, m.kind, m.result, m.title, to_char(m.performed_on, 'YYYY-MM-DD') AS performed_on,
+                        to_char(m.next_due, 'YYYY-MM-DD') AS next_due, t.geom, ${nameCol}
+                   FROM facility_maintenance m JOIN ${t} t ON t.${GOV_PK_BY_TABLE[t] || 'rdid'} = m.facility_rdid
+                  WHERE m.facility_table = '${t}' AND t.road_rank = $1 AND t.road_no = $2 AND t.sect = $3${sg}
+                  ORDER BY m.performed_on DESC, m.id DESC LIMIT 100`, params
+            );
+            const decode = FACILITY_NAME_DECODE[t];
+            return rows.map((r) => ({
+                id: r.id, table: t, label: FACILITY_LABEL_BY_TABLE[t], facility_rdid: r.facility_rdid,
+                name: r.facility_name ? (decode ? decode(r.facility_name) : r.facility_name) : null,
+                kind: r.kind, result: r.result, title: r.title, performed_on: r.performed_on, next_due: r.next_due, geom: r.geom || null,
+            }));
+        } catch (e) {
+            return [];
+        }
+    }));
+    const all = per.flat().sort((a, b) => (a.performed_on < b.performed_on ? 1 : a.performed_on > b.performed_on ? -1 : Number(b.id) - Number(a.id)));
+    return { total: all.length, items: all.slice(0, 30) };
+}
+
+// 구간 요약 카드용 — 구간 정보 + 시설물 개수 + 점검·보수 현황을 한 번에.
+router.get('/summary', async (req, res) => {
+    const rdid = String(req.query.rdid || '').trim();
+    if (!rdid) return res.status(400).json({ error: 'rdid가 필요합니다.' });
+    const { rows } = await pool.query(
+        `SELECT rdid, road_rank_code, road_rank_name, route_no, route_name, sect, s_point, e_point, length_m, width_m, lane_count,
+                pavement_type, to_char(completion_date, 'YYYY-MM-DD') AS completion_date, sigungu_code
+         FROM road_sections WHERE rdid = $1`, [rdid]
+    );
+    const sec = rows[0];
+    if (!sec || outsideJurisdiction(req.session.user.sigunguCode, sec.sigungu_code)) return res.json({ section: null });
+
+    const hasKey = sec.route_no && sec.sect;
+    const [counts, stats, maintenance] = await Promise.all([
+        facilityCountsFor(req.session.user, sec.road_rank_name, sec.route_no, sec.sect),
+        hasKey ? inspectionStatsBySection(req.session.user, { road_rank: sec.road_rank_code, road_no: sec.route_no, sect: sec.sect }) : new Map(),
+        hasKey ? maintenanceListFor(sec) : { total: 0, items: [] },
+    ]);
+    // 업무키가 같은 다른 시군구 구간의 기록이 섞이지 않도록, 이 구간 시군구 것만 고른다(시군구가 없으면 전부 합친다).
+    let inspection = null;
+    for (const st of stats.values()) {
+        if (sec.sigungu_code && st.sigungu_code && st.sigungu_code !== sec.sigungu_code) continue;
+        if (!inspection) inspection = { ...st };
+        else {
+            if (st.lastInspection && (!inspection.lastInspection || st.lastInspection > inspection.lastInspection)) { inspection.lastInspection = st.lastInspection; inspection.lastResult = st.lastResult; }
+            inspection.inspectedFacilities += st.inspectedFacilities; inspection.overdue += st.overdue; inspection.repairOpen += st.repairOpen;
+            if (st.nextDue && (!inspection.nextDue || st.nextDue < inspection.nextDue)) inspection.nextDue = st.nextDue;
+        }
+    }
+    const facilityTotal = Object.values(counts).reduce((n, v) => n + Number(v || 0), 0);
+    res.json({
+        section: { ...sec, length_m: sec.length_m == null ? null : Number(sec.length_m), width_m: sec.width_m == null ? null : Number(sec.width_m) },
+        facilityTotal,
+        facilityCounts: counts,
+        inspection,
+        maintenance,
+    });
 });
 
 // 노선(호선)을 눌렀을 때 소속 구간의 정보를 한 번에 돌려준다 — 예전엔 화면이 구간 수만큼 GET /:rdid 를

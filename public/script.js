@@ -651,9 +651,7 @@ function initMap() {
     // 선택한 구간은 위의 routeHighlightLayer(노란 강조선)가 덮어 그린다. 목록은 loadRegisteredSectionsLayer()가 채운다.
     registeredSectionsLayer = new ol.layer.Vector({
         source: new ol.source.Vector(),
-        style: new ol.style.Style({
-            stroke: new ol.style.Stroke({ color: '#2e8bff', width: 3 }),
-        }),
+        style: registeredSectionStyle,
         zIndex: 140,
     });
 
@@ -1124,11 +1122,16 @@ async function onMapClick(evt) {
     // 있는 노선이면 아래 도로망도 클릭(신규 구간 등록)보다 이 동작이 우선한다 —
     // 이미 등록된 노선을 다시 클릭했을 때는 등록 폼이 아니라 섹터 선택이 자연스럽다.
     // 500m 데이터가 없는 노선(sector===null)은 return하지 않고 기존 흐름대로 둔다.
-    const routeHitFeature = map.forEachFeatureAtPixel(
+    let routeHitFeature = map.forEachFeatureAtPixel(
         evt.pixel,
         (feature) => feature,
         { layerFilter: (layer) => layer === routeHighlightLayer, hitTolerance: 5 }
     );
+    // 노란 강조가 풀린 뒤에도 지금 고른 구간의 파란 선을 누르면 500m 구간을 고를 수 있게 한다
+    if (!routeHitFeature && registeredSectionsLayer.getVisible()) {
+        const blue = hitRouteLine(evt.pixel);
+        if (blue && isCurrentSectionRdid(blue.get('sectionRdid'))) routeHitFeature = blue;
+    }
     if (routeHitFeature) {
         // 전체보기·도로 종류 보기처럼 여러 구간이 한꺼번에 강조돼 있을 때, 지금 고른 구간이 아닌 다른 구간을 누르면 그 구간을 고른다
         const hitRdid = routeHitFeature.get('sectionRdid');
@@ -1239,12 +1242,281 @@ async function loadRegisteredSectionsLayer() {
         const features = (items || []).filter((it) => it.geom).map((it) => {
             const f = fmt.readFeature({ type: 'Feature', geometry: it.geom, properties: {} }, { featureProjection: map.getView().getProjection() });
             f.set('sectionRdid', it.rdid);
+            const { geom, ...sec } = it; // 주제도가 쓰는 구간 속성(도로종류·준공일·연장·폭원 등)
+            f.set('sec', sec);
             return f;
         });
         const source = registeredSectionsLayer.getSource();
         source.clear();
         source.addFeatures(features);
+        sectionInspectionIndex = null; // 구간이 바뀌었을 수 있으니 점검 집계도 다시 받는다
+        applySectionTheme();
     } catch (e) { /* 파란 선이 안 보일 뿐 — 트리에서 구간을 고르는 기능은 그대로 쓴다 */ }
+}
+
+// ---------- 도로대장 구간 색칠(주제도) ----------
+// 기본 레이어 패널의 "색칠 기준"을 고르면 파란 선을 도로 종류·준공 연대·연장·폭원·최근 점검 경과 기준으로 색칠하고 범례를 보여 준다.
+const THEME_NONE_COLOR = '#7f8796';
+const THEME_GRADE_COLORS = {
+    '고속국도': '#e63946', '일반국도': '#f2b705', '특별·광역시도': '#43aa8b', '지방도': '#277da1', '군도': '#9d4edd',
+    '시·군도': '#9d4edd', '면도': '#f3722c', '리도': '#2ec4b6', '농도': '#8ac926', '도시계획도로': '#ff7096', '기타': '#8d99ae',
+};
+// 값이 몇 번째 구간에 드는지(edges: 구간을 가르는 값들, 오름차순). 값이 없으면 -1.
+function themeBand(value, edges) {
+    if (value == null || !isFinite(value)) return -1;
+    for (let i = 0; i < edges.length; i++) if (value < edges[i]) return i;
+    return edges.length;
+}
+const SECTION_THEMES = {
+    year: {
+        classes: [['1990년 이전', '#6a4c93'], ['1990년대', '#1982c4'], ['2000년대', '#8ac926'], ['2010년대', '#ffca3a'], ['2020년 이후', '#ff595e']],
+        noneLabel: '준공일 미입력',
+        pick: (sec) => { const y = parseInt(String(sec.completion_date || '').slice(0, 4), 10); return y ? themeBand(y, [1990, 2000, 2010, 2020]) : -1; },
+    },
+    length: {
+        classes: [['500m 미만', '#9ecae1'], ['500m ~ 1km', '#6baed6'], ['1 ~ 3km', '#3182bd'], ['3 ~ 5km', '#08519c'], ['5km 이상', '#08306b']],
+        noneLabel: '연장 미입력',
+        pick: (sec) => (sec.length_m > 0 ? themeBand(sec.length_m, [500, 1000, 3000, 5000]) : -1),
+    },
+    width: {
+        classes: [['4m 미만', '#fdd0a2'], ['4 ~ 6m', '#fdae6b'], ['6 ~ 8m', '#fd8d3c'], ['8 ~ 12m', '#e6550d'], ['12m 이상', '#a63603']],
+        noneLabel: '폭원 미입력',
+        pick: (sec) => (sec.width_m > 0 ? themeBand(sec.width_m, [4, 6, 8, 12]) : -1),
+    },
+    inspect: {
+        classes: [['1년 이내', '#2a9d57'], ['1 ~ 2년', '#e9c46a'], ['2 ~ 3년', '#f4a261'], ['3년 넘음', '#e63946']],
+        noneLabel: '점검 기록 없음',
+        pick: (sec) => {
+            const st = inspectionStatFor(sec);
+            if (!st || !st.lastInspection) return -1;
+            const days = (Date.now() - new Date(st.lastInspection + 'T00:00:00').getTime()) / 86400000;
+            return themeBand(days, [365, 730, 1095]);
+        },
+    },
+};
+let sectionTheme = '';
+let sectionInspectionIndex = null; // { exact: Map, loose: Map, failed }
+
+function inspectionStatFor(sec) {
+    if (!sectionInspectionIndex) return null;
+    const exact = `${sec.sigungu_code || ''}|${sec.road_rank_code}|${sec.route_no}|${sec.sect}`;
+    return sectionInspectionIndex.exact.get(exact) || sectionInspectionIndex.loose.get(`${sec.road_rank_code}|${sec.route_no}|${sec.sect}`) || null;
+}
+async function ensureInspectionIndex() {
+    if (sectionInspectionIndex) return;
+    const idx = { exact: new Map(), loose: new Map(), failed: false };
+    try {
+        const res = await fetch('/api/sections/inspection-overview');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const { items } = await res.json();
+        (items || []).forEach((it) => {
+            idx.exact.set(`${it.sigungu_code || ''}|${it.road_rank}|${it.road_no}|${it.sect}`, it);
+            const lk = `${it.road_rank}|${it.road_no}|${it.sect}`;
+            const prev = idx.loose.get(lk);
+            if (!prev || (it.lastInspection || '') > (prev.lastInspection || '')) idx.loose.set(lk, it);
+        });
+    } catch (e) { idx.failed = true; }
+    sectionInspectionIndex = idx;
+}
+
+const sectionStyleCache = new Map();
+function registeredSectionStyle(feature) {
+    const color = feature.get('themeColor') || '#2e8bff';
+    let style = sectionStyleCache.get(color);
+    if (!style) { style = new ol.style.Style({ stroke: new ol.style.Stroke({ color, width: 3 }) }); sectionStyleCache.set(color, style); }
+    return style;
+}
+
+let sectionThemeSeq = 0;
+async function applySectionTheme() {
+    const seq = ++sectionThemeSeq;
+    const legend = document.getElementById('sections-theme-legend');
+    const features = registeredSectionsLayer.getSource().getFeatures();
+    if (!sectionTheme) {
+        features.forEach((f) => f.set('themeColor', null));
+        if (legend) legend.hidden = true;
+        registeredSectionsLayer.changed();
+        return;
+    }
+    const theme = SECTION_THEMES[sectionTheme] || null;
+    if (sectionTheme === 'inspect') {
+        if (legend) { legend.hidden = false; legend.innerHTML = '<div class="stl-note">점검 기록을 불러오는 중…</div>'; }
+        await ensureInspectionIndex();
+        if (seq !== sectionThemeSeq) return; // 그 사이 다른 기준을 골랐다
+    }
+    let classes;
+    let pick;
+    let noneLabel = '정보 없음';
+    if (sectionTheme === 'grade') {
+        const names = [...new Set(features.map((f) => (f.get('sec') || {}).road_rank_name).filter(Boolean))];
+        classes = names.map((n) => [n, THEME_GRADE_COLORS[n] || THEME_NONE_COLOR]);
+        pick = (sec) => names.indexOf(sec.road_rank_name);
+    } else if (theme) {
+        classes = theme.classes; pick = theme.pick; noneLabel = theme.noneLabel;
+    } else { return; }
+
+    const counts = classes.map(() => 0);
+    let none = 0;
+    let overdueSections = 0;
+    features.forEach((f) => {
+        const sec = f.get('sec') || {};
+        const idx = pick(sec);
+        if (idx < 0 || !classes[idx]) { f.set('themeColor', THEME_NONE_COLOR); none++; } else { f.set('themeColor', classes[idx][1]); counts[idx]++; }
+        if (sectionTheme === 'inspect') { const st = inspectionStatFor(sec); if (st && st.overdue > 0) overdueSections++; }
+    });
+    registeredSectionsLayer.changed();
+    if (!legend) return;
+    const row = (label, color, n) => `<div class="stl-row"><span class="stl-swatch" style="background:${color}"></span><span>${escapeHtml(label)}</span><b>${n.toLocaleString()}</b></div>`;
+    let html = classes.map((c, i) => (counts[i] ? row(c[0], c[1], counts[i]) : '')).join('');
+    if (none) html += row(noneLabel, THEME_NONE_COLOR, none);
+    if (sectionTheme === 'inspect') {
+        if (sectionInspectionIndex && sectionInspectionIndex.failed) html = '<div class="stl-note">점검 기록을 불러오지 못했습니다.</div>' + html;
+        else if (overdueSections) html += `<div class="stl-note">점검 예정일이 지난 시설물이 있는 구간 ${overdueSections}개</div>`;
+    }
+    legend.innerHTML = html || '<div class="stl-note">표시할 구간이 없습니다.</div>';
+    legend.hidden = false;
+}
+
+// ---------- 구간 요약 카드 ----------
+// 지도에서(또는 트리에서) 구간을 고르면 규격·시설물·점검 현황·주변 업무 이력을 한 장으로 모아 보여 준다.
+let sectionSummarySeq = 0;
+function hideSectionSummary() {
+    sectionSummarySeq++;
+    const card = document.getElementById('section-summary-card');
+    if (card) card.hidden = true;
+}
+
+// 구간 선 주변(30m)에 걸치는 업무 이력(사용자도로관리). 목록을 아직 못 받았으면 null.
+function issuesNearSection(geom) {
+    if (!geom || !issueTreeCache) return null;
+    try {
+        const buffer = turf.buffer({ type: 'Feature', geometry: geom, properties: {} }, 0.03, { units: 'kilometers' });
+        const out = [];
+        issueTreeCache.forEach((group) => (group.items || []).forEach((it) => {
+            if (it.geom && turf.booleanIntersects(buffer, { type: 'Feature', geometry: it.geom, properties: {} })) out.push({ ...it, category: group.category });
+        }));
+        return out;
+    } catch (e) { return null; }
+}
+
+function sscRow(label, html) {
+    return `<div class="ssc-row"><div class="ssc-label">${label}</div><div class="ssc-value">${html}</div></div>`;
+}
+
+// 구간 요약 카드의 점검·보수 기록 목록 — 업무 이력처럼 한 줄씩 누르면 그 시설물 위치로 이동하고, [이력] 으로 이력 창을 연다.
+let sscMaintItems = [];
+let sscMaintExpanded = false;
+const SSC_MAINT_PREVIEW = 5;
+function buildSectionMaintListHtml(m) {
+    sscMaintItems = (m && m.items) || [];
+    if (!sscMaintItems.length) return '';
+    const shown = sscMaintExpanded ? sscMaintItems : sscMaintItems.slice(0, SSC_MAINT_PREVIEW);
+    const rows = shown.map((r, i) => {
+        const md = String(r.performed_on || '').slice(5).replace('-', '.');
+        const place = [r.label, r.name].filter(Boolean).join(' ');
+        const res = r.result ? `<span class="ssc-res is-${FH_RESULT_CLASS[r.result] || 'mid'}">${escapeHtml(r.result)}</span>` : '';
+        const dueState = r.kind === '점검' && r.next_due && r.next_due < issueYmd(new Date()) ? '<span class="issue-flow-badge overdue">예정 지남</span>' : '';
+        return `<div class="ssc-maint-row">
+            <button type="button" class="ssc-issue ssc-maint-go" data-idx="${i}" title="${r.geom ? '지도에서 위치 보기' : '위치 정보가 없는 시설물입니다'}">
+                <span class="ssc-maint-kind is-${r.kind === '점검' ? 'insp' : 'repair'}">${escapeHtml(r.kind)}</span>
+                <span class="ssc-maint-main"><span class="ssc-maint-head">${escapeHtml(md)} ${escapeHtml(place)}</span><span class="ssc-maint-title">${escapeHtml(r.title)}</span></span>${res}${dueState}
+            </button>
+            <button type="button" class="ssc-maint-hist" data-idx="${i}" title="이 시설물의 점검·보수 이력 열기" aria-label="이 시설물의 점검·보수 이력 열기"><i class="fa-solid fa-clock-rotate-left"></i></button>
+        </div>`;
+    }).join('');
+    const total = (m && m.total) || sscMaintItems.length;
+    const more = sscMaintItems.length > SSC_MAINT_PREVIEW
+        ? `<button type="button" class="ssc-more">${sscMaintExpanded ? '접기' : `더 보기 (${sscMaintItems.length}건)`}</button>` : '';
+    return `<div class="ssc-line ssc-sublabel">기록 ${Number(total).toLocaleString()}건 (최근순)</div>${rows}${more}`;
+}
+
+function buildSectionSummaryHtml(data, nearIssues) {
+    const sec = data.section;
+    const spec1 = [];
+    if (sec.length_m) spec1.push(`연장 ${formatLengthM(sec.length_m)}`);
+    if (sec.width_m) spec1.push(`폭 ${sec.width_m}m`);
+    if (sec.lane_count) spec1.push(`${sec.lane_count}차로`);
+    const spec2 = [];
+    if (sec.pavement_type) spec2.push(escapeHtml(sec.pavement_type));
+    if (sec.completion_date) spec2.push(`준공 ${escapeHtml(sec.completion_date)}`);
+    const specHtml = [spec1.join(' · '), spec2.join(' · ')].filter(Boolean).map((l) => `<div class="ssc-line">${l}</div>`).join('')
+        || '<span class="ssc-muted">규격 정보 없음</span>';
+
+    const top = Object.entries(data.facilityCounts || {}).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 3)
+        .map(([name, n]) => `${escapeHtml(name)} ${Number(n).toLocaleString()}`).join(' · ');
+    const facHtml = data.facilityTotal > 0
+        ? `<div class="ssc-line"><b>${Number(data.facilityTotal).toLocaleString()}</b>개</div>${top ? `<div class="ssc-line ssc-muted">${top}</div>` : ''}`
+        : '<span class="ssc-muted">등록된 시설물 0개</span>';
+
+    const ins = data.inspection;
+    let inspHtml;
+    if (!ins || !ins.lastInspection) {
+        inspHtml = '<div class="ssc-line ssc-muted">점검 기록이 없습니다</div>';
+    } else {
+        inspHtml = `<div class="ssc-line">최근 점검 ${escapeHtml(ins.lastInspection)}${ins.lastResult ? ` (${escapeHtml(ins.lastResult)})` : ''}</div>`;
+    }
+    if (ins && ins.overdue > 0) inspHtml += `<div class="ssc-line ssc-warn">점검 예정일 지난 시설물 ${ins.overdue}건</div>`;
+    else if (ins && ins.nextDue) inspHtml += `<div class="ssc-line ssc-muted">다음 점검 예정 ${escapeHtml(ins.nextDue)}</div>`;
+    if (ins && ins.repairOpen > 0) inspHtml += `<div class="ssc-line">보수 예정·진행 ${ins.repairOpen}건</div>`;
+    inspHtml += buildSectionMaintListHtml(data.maintenance);
+
+    let issueHtml;
+    if (nearIssues == null) {
+        issueHtml = '<span class="ssc-muted">업무 이력을 불러오는 중입니다</span>';
+    } else if (!nearIssues.length) {
+        issueHtml = '<span class="ssc-muted">주변 30m 안에 등록된 업무 이력이 없습니다</span>';
+    } else {
+        const open = nearIssues.filter((i) => issueFlowState(i.status, i.dueDate) !== 'closed');
+        const overdue = open.filter((i) => issueFlowState(i.status, i.dueDate) === 'overdue').length;
+        const occupy = open.filter((i) => i.category === '도로구조(점용 등) 현황').length;
+        const head = `<div class="ssc-line">진행 중 <b>${open.length}</b>건${overdue ? ` · <span class="ssc-warn">기한 초과 ${overdue}건</span>` : ''}${occupy ? ` · 점용 등 ${occupy}건` : ''}<span class="ssc-muted"> (완료 ${nearIssues.length - open.length}건)</span></div>`;
+        const order = { overdue: 0, soon: 1, open: 2 };
+        const list = open.slice().sort((a, b) => order[issueFlowState(a.status, a.dueDate)] - order[issueFlowState(b.status, b.dueDate)]).slice(0, 3)
+            .map((i) => `<button type="button" class="ssc-issue" data-issue-id="${i.id}" title="지도에서 위치 보기"><span class="ssc-issue-title">[${escapeHtml(i.status)}] ${escapeHtml(i.title)}</span>${issueFlowBadgeHtml(i.status, i.dueDate)}</button>`).join('');
+        issueHtml = head + list;
+    }
+    return sscRow('규격', specHtml) + sscRow('시설물', facHtml) + sscRow('점검·보수', inspHtml) + sscRow('업무 이력', issueHtml);
+}
+
+async function showSectionSummary(section) {
+    if (!section || !section.rdid) { hideSectionSummary(); return; }
+    const seq = ++sectionSummarySeq;
+    const card = document.getElementById('section-summary-card');
+    const body = document.getElementById('ssc-body');
+    if (!card || !body) return;
+    document.getElementById('ssc-title').textContent = `${section.route_name || '(노선명 없음)'}${section.sect ? ' ' + section.sect + '구간' : ''}`;
+    document.getElementById('ssc-sub').textContent = section.road_rank_name || section.road_grade || '';
+    body.innerHTML = '<div class="ssc-loading">요약을 불러오는 중…</div>';
+    card.hidden = false;
+
+    let data = null;
+    let geom = null;
+    try {
+        const [res, rec] = await Promise.all([
+            fetch('/api/sections/summary?rdid=' + encodeURIComponent(section.rdid)),
+            fetchSectionRecord(section.rdid).catch(() => null),
+        ]);
+        if (res.ok) data = await res.json();
+        geom = rec && rec.record ? rec.record.geom : null;
+    } catch (e) { /* 아래에서 안내 */ }
+    if (seq !== sectionSummarySeq) return; // 그 사이 다른 구간을 골랐거나 카드를 닫았다
+    if (!data || !data.section) { body.innerHTML = '<div class="ssc-loading">요약을 불러오지 못했습니다. 구간을 다시 선택해 주세요.</div>'; return; }
+    sscMaintExpanded = false;
+    sscLast = { data, near: issuesNearSection(geom) };
+    body.innerHTML = buildSectionSummaryHtml(sscLast.data, sscLast.near);
+}
+let sscLast = null;
+
+// 카드의 업무 이력을 누르면 지도에서 그 위치로 이동해 깜빡여 보여 준다(트리에서 항목을 누른 것과 같다).
+function focusIssueFromSummary(id) {
+    const feature = issueVectorLayer.getSource().getFeatures().find((f) => f.get('issueId') === id);
+    if (!feature) return;
+    const cb = document.querySelector(`.issue-leaf-visibility[data-issue-id="${id}"]`);
+    if (cb) cb.checked = true;
+    feature.setStyle(undefined);
+    map.getView().fit(feature.getGeometry().getExtent(), { padding: [80, 80, 80, 80], maxZoom: 19, size: map.getSize() });
+    setSelectedIssueFeature(feature);
+    blinkIssueFeature(feature);
 }
 
 // 지도의 선택 강조(필지·노선/구간 강조선·500m 구간·시설물 위치·사용자도로 선택)와 그에 딸린 팝업을 한꺼번에 푼다.
@@ -1252,6 +1524,7 @@ async function loadRegisteredSectionsLayer() {
 function clearMapHighlights() {
     if (measureDrawInteraction) return; // 거리·면적 재는 중의 클릭은 측정 점이므로 강조를 풀지 않는다
     clickHighlightLayer.getSource().clear();
+    hideSectionSummary();
     hideClickPopup();
     hideBuildingPopup();
     stopRouteHighlightBlink();
@@ -1435,16 +1708,44 @@ function pointToLineDistanceSq(point, coords) {
 // currentRouteSectors 배열 자체가 바뀔 때(새 노선 선택)만 다시 만든다.
 let sectorHitCache = [];
 let sectorHitCacheSource = null;
+// 500m 실측 조각(road_sectors)이 없는 구간(지금은 "기타" 등 일부)은 구간 선을 시작점에서부터 500m씩 잘라 대신 쓴다.
+// 시설물 개수는 이미 시설물의 위치(sect_st, 시작점에서의 km)로 0.5km 칸마다 묶여 오므로, 같은 칸으로 자르면 그대로 맞는다.
+// 구간마다 한 번만 만들어 둔다(마우스가 움직일 때마다 다시 자르면 느리다).
+let derivedSectorsCache = { rdid: null, line: null, sectors: [] };
+function routeSectorsForHover() {
+    if (currentRouteSectors && currentRouteSectors.length) return currentRouteSectors;
+    const rdid = currentRoute && currentRoute.rdid;
+    if (!rdid) return []; // 노선 전체(구간 하나가 아님)는 자르지 않는다
+    const feat = registeredSectionsLayer.getSource().getFeatures().find((f) => f.get('sectionRdid') === rdid)
+        || routeHighlightLayer.getSource().getFeatures().find((f) => f.get('sectionRdid') === rdid);
+    const geom = feat && feat.getGeometry();
+    if (!geom || geom.getType() !== 'LineString') return [];
+    if (derivedSectorsCache.rdid === rdid && derivedSectorsCache.line === geom) return derivedSectorsCache.sectors;
+    const sectors = [];
+    try {
+        const line = { type: 'LineString', coordinates: geom.getCoordinates().map((c) => ol.proj.toLonLat(c)) };
+        const total = turf.length(line, { units: 'kilometers' });
+        for (let st = 0; st < total - 0.001; st += 0.5) {
+            const ed = Math.min(st + 0.5, total);
+            const piece = turf.lineSliceAlong(line, st, ed, { units: 'kilometers' });
+            sectors.push({ sect: currentRoute.sect || '', sect_st: st, sect_ed: ed, geom: piece.geometry, derived: true });
+        }
+    } catch (e) { /* 자르지 못하면 구간 전체 합계 표시로 둔다 */ }
+    derivedSectorsCache = { rdid, line: geom, sectors };
+    return sectors;
+}
+
 function nearestRouteSector(coordinate) {
-    if (!currentRouteSectors || !currentRouteSectors.length) return null;
-    if (sectorHitCacheSource !== currentRouteSectors) {
-        sectorHitCache = currentRouteSectors.map((s) => ({
+    const sourceSectors = routeSectorsForHover();
+    if (!sourceSectors.length) return null;
+    if (sectorHitCacheSource !== sourceSectors) {
+        sectorHitCache = sourceSectors.map((s) => ({
             sect: s.sect,
             sect_st: Number(s.sect_st),
             sect_ed: Number(s.sect_ed),
             coords3857: (s.geom.coordinates || []).map((c) => ol.proj.fromLonLat(c)),
         }));
-        sectorHitCacheSource = currentRouteSectors;
+        sectorHitCacheSource = sourceSectors;
     }
     let best = null;
     let bestDist = Infinity;
@@ -1471,6 +1772,12 @@ function clearSectorSelection() {
     selectedSector = null;
     sectorHighlightLayer.getSource().clear();
     if (typeof refreshRouteFilePanel === 'function') refreshRouteFilePanel();
+}
+
+// 지도 위 구간 선(노란 강조선 → 없으면 파란 등록 구간선)에서 마우스 아래의 것. 고른 구간이면 강조선이 지워져도 그 파란 선이 대신 잡힌다.
+function hitRouteLine(pixel) {
+    const pick = (layer) => map.forEachFeatureAtPixel(pixel, (f) => f, { layerFilter: (l) => l === layer, hitTolerance: 5 });
+    return pick(routeHighlightLayer) || (registeredSectionsLayer.getVisible() ? pick(registeredSectionsLayer) : null);
 }
 
 function initFacilityHoverPopup() {
@@ -1518,11 +1825,9 @@ function initFacilityHoverPopup() {
             return;
         }
 
-        const routeFeature = map.forEachFeatureAtPixel(
-            evt.pixel,
-            (f) => f,
-            { layerFilter: (layer) => layer === routeHighlightLayer, hitTolerance: 5 }
-        );
+        // 노란 강조선 위, 또는 강조가 풀린 뒤에도 남아 있는 파란 등록 구간선 위 — 어느 쪽이든 "지금 고른 구간"이면 500m 시설물 정보를 보여 준다
+        // (빈 곳을 눌러 노란 강조가 지워졌다고 해서 마우스오버 시설물 정보까지 사라지면 안 된다).
+        const routeFeature = hitRouteLine(evt.pixel);
         // 시설물 개수는 구간을 고른 뒤에야 받아 온다. 고르지 않았거나(처음 화면·다른 구간 위) 아직 받는 중이면
         // 0개로 보여 "없는 것"처럼 읽히므로, 개수 대신 안내 문구를 보여 준다.
         const showSelectHint = () => {
@@ -1555,14 +1860,6 @@ function initFacilityHoverPopup() {
             facilityHoverOverlay.setPosition(evt.coordinate);
             return;
         }
-
-        // 아직 고르지 않은 등록 구간(파란 선) 위 — 눌러서 고를 수 있다는 안내
-        const sectionHover = registeredSectionsLayer.getVisible() && map.forEachFeatureAtPixel(
-            evt.pixel,
-            (f) => f,
-            { layerFilter: (layer) => layer === registeredSectionsLayer, hitTolerance: 5 }
-        );
-        if (sectionHover) { showSelectHint(); return; }
 
         el.style.display = 'none';
     });
@@ -2450,7 +2747,7 @@ function buildFacilityInfoBarHtml(info) {
     const fields = (info.attributes || [])
         .map((a) => `<div class="fib-field"><div class="fib-k">${escapeHtml(a.label)}</div><div class="fib-v">${escapeHtml(String(a.value))}</div></div>`)
         .join('');
-    // 점검·보수 이력과 변경 이력 보기(보기는 모두, 기록 추가·수정·삭제는 이력 창 안에서 편집 모드만)
+    // 점검·보수 이력과 변경 이력 보기(보기·기록 추가는 편집 모드 없이 누구나, 수정·삭제는 관리자 또는 쓴 본인)
     const histHtml = (info.table && info.rdid)
         ? `<button type="button" class="fib-hist" data-table="${escapeHtml(info.table)}" data-rdid="${escapeHtml(info.rdid)}" data-label="${escapeHtml(info.label || '')}" data-name="${escapeHtml(info.name || '')}" title="이 시설물의 점검·보수 이력과 변경 이력"><i class="fa-solid fa-clock-rotate-left"></i> 이력</button>`
         : '';
@@ -3007,6 +3304,31 @@ function initLayerPanel() {
         e.currentTarget.setAttribute('aria-pressed', String(on));
     });
     document.getElementById('layer-sections').addEventListener('change', (e) => { registeredSectionsLayer.setVisible(e.target.checked); });
+    document.getElementById('sections-theme-select').addEventListener('change', (e) => { sectionTheme = e.target.value; applySectionTheme(); });
+    document.getElementById('ssc-close').addEventListener('click', hideSectionSummary);
+    document.getElementById('ssc-body').addEventListener('click', (e) => {
+        const goMaint = e.target.closest('.ssc-maint-go');
+        if (goMaint) {
+            const r = sscMaintItems[Number(goMaint.dataset.idx)];
+            if (!r) return;
+            if (r.geom) jumpToFacilityLocation(r.geom);
+            else uiToast('이 시설물은 지도 위치 정보가 없습니다. [이력] 버튼으로 기록을 볼 수 있습니다.', 'info');
+            return;
+        }
+        const histBtn = e.target.closest('.ssc-maint-hist');
+        if (histBtn) {
+            const r = sscMaintItems[Number(histBtn.dataset.idx)];
+            if (r) openFacilityHistory(r.table, r.facility_rdid, r.label, r.name || '');
+            return;
+        }
+        if (e.target.closest('.ssc-more')) {
+            sscMaintExpanded = !sscMaintExpanded;
+            if (sscLast) document.getElementById('ssc-body').innerHTML = buildSectionSummaryHtml(sscLast.data, sscLast.near);
+            return;
+        }
+        const btn = e.target.closest('.ssc-issue');
+        if (btn && btn.dataset.issueId) focusIssueFromSummary(Number(btn.dataset.issueId));
+    });
     document.getElementById('layer-zoning').addEventListener('change', (e) => { zoningAreaLayer.setVisible(e.target.checked); });
     document.getElementById('layer-building').addEventListener('change', (e) => { buildingLayer.setVisible(e.target.checked); });
     document.getElementById('layer-roadcenterline').addEventListener('change', (e) => { roadCenterlineLayer.setVisible(e.target.checked); });
@@ -3751,7 +4073,7 @@ async function adminFetch(input, init) {
 }
 
 // ---------- 지도 하단 저작권 문구 ----------
-// 로그인한 계정의 관할 지자체 영문명으로 서버가 만든다(예: "copyright © 2026 HWASEONG CITY.
+// 로그인한 계정의 관할 지자체 영문명으로 서버가 만든다(예: "Copyright © 2026 HWASEONG CITY.
 // All Rights Reserved."). 로그인 화면·관리 콘솔에는 표시하지 않는다. 빈 값이면 숨김.
 let mapFooterText = '';
 // 저작권 문구 + (카카오 배경지도를 쓸 때) 배경지도 출처 표시
@@ -3765,7 +4087,8 @@ function renderMapFooter() {
 async function loadMapFooter() {
     try {
         const { copyright } = await fetch('/api/auth/site-info').then((r) => r.json());
-        mapFooterText = copyright || '';
+        // 서버 설정(SITE_COPYRIGHT)에 소문자로 적힌 문구가 있어도 첫 글자는 대문자로 보인다
+        mapFooterText = (copyright || '').replace(/^copyright\b/, 'Copyright');
         renderMapFooter();
     } catch (e) { /* 문구가 없어도 동작에는 영향 없음 */ }
 }
@@ -4356,6 +4679,21 @@ function fmtDateTimeKo(iso) {
     return iso ? new Date(iso).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' }) : '-';
 }
 
+// 사용자도로관리(민원·보수 업무 이력) 처리 현황 카드 — 준공완료가 아닌 건을 "진행 중"으로 센다.
+function issueCardHtml(is) {
+    if (!is) return '';
+    const chips = (is.byStatus || []).map((x) => `<span>${escapeHtml(x.status)} ${Number(x.n).toLocaleString()}</span>`).join('');
+    const warn = is.overdue > 0;
+    return `<section class="dash-card">
+        <h3>업무 이력 처리 현황 ${warn ? '<span class="dash-chip error">기한 초과 ' + is.overdue + '건</span>' : '<span class="dash-chip ok">정상</span>'}</h3>
+        ${is.total ? `<div class="dash-issue-line">
+            <div><b>${Number(is.open).toLocaleString()}</b> 진행 중</div>
+            ${is.hasDue ? `<div class="${warn ? 'is-warn' : ''}"><b>${Number(is.overdue).toLocaleString()}</b> 기한 초과</div><div><b>${Number(is.dueSoon).toLocaleString()}</b> 7일 내 마감</div>` : ''}
+            <div><b>${Number(is.closed).toLocaleString()}</b> 준공완료</div>
+        </div><div class="dash-issue-chips">${chips}</div>` : '<div class="dash-sub">등록된 업무 이력이 없습니다.</div>'}
+    </section>`;
+}
+
 async function loadDashboard() {
     const body = document.getElementById('dashboard-body');
     let d;
@@ -4404,6 +4742,7 @@ async function loadDashboard() {
                 <div class="dash-bar"><div class="dash-bar-fill ${diskState}" style="width:${usedPct == null ? 0 : usedPct}%"></div></div>
                 <div class="dash-sub">여유 ${fmtBytes(disk.freeBytes)} / 전체 ${fmtBytes(disk.totalBytes)}<br>업로드 자료(사진·도면 등) ${fmtBytes(disk.uploadsBytes)}</div>
             </section>
+            ${issueCardHtml(d.issues)}
             <section class="dash-card">
                 <h3>접속 (최근 24시간)</h3>
                 <div class="dash-sub">로그인 성공 <b>${d.logins24h.ok}</b>건 · 실패 <b>${d.logins24h.fail}</b>건</div>
@@ -6576,10 +6915,42 @@ async function ensureSectionFacilityLoaded(section) {
 // feature.get('selected')가 true면(지도/트리에서 선택된 도형) 다른 색으로 표시한다.
 const ISSUE_COLOR = { solid: '#ff9500', fillRgba: 'rgba(255, 149, 0, 0.25)' };
 const ISSUE_SELECTED_COLOR = { solid: '#00c2ff', fillRgba: 'rgba(0, 194, 255, 0.3)' };
+// 처리 흐름에 따른 색 — 기한이 지난 진행 중 건은 빨강, 준공완료(종결)는 흐린 회색으로 눈에 덜 띄게 한다.
+const ISSUE_OVERDUE_COLOR = { solid: '#e5383b', fillRgba: 'rgba(229, 56, 59, 0.25)' };
+const ISSUE_CLOSED_COLOR = { solid: '#8d99ae', fillRgba: 'rgba(141, 153, 174, 0.18)' };
+const ISSUE_CLOSED_STATUS = '준공완료';
+
+function issueYmd(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+// 처리 흐름 상태: closed(준공완료) | overdue(기한 지남) | soon(7일 안 마감) | open(진행 중)
+function issueFlowState(status, dueDate) {
+    if (status === ISSUE_CLOSED_STATUS) return 'closed';
+    if (dueDate) {
+        const today = new Date();
+        const todayStr = issueYmd(today);
+        if (dueDate < todayStr) return 'overdue';
+        const soon = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+        if (dueDate <= issueYmd(soon)) return 'soon';
+    }
+    return 'open';
+}
+// 목록·카드에 붙이는 작은 표시(기한 초과 / D-3). 해당 없으면 빈 글자.
+function issueFlowBadgeHtml(status, dueDate) {
+    const st = issueFlowState(status, dueDate);
+    if (st === 'overdue') return '<span class="issue-flow-badge overdue">기한 초과</span>';
+    if (st === 'soon') {
+        const days = Math.round((new Date(dueDate + 'T00:00:00') - new Date(issueYmd(new Date()) + 'T00:00:00')) / 86400000);
+        return `<span class="issue-flow-badge soon">${days <= 0 ? '오늘 마감' : 'D-' + days}</span>`;
+    }
+    return '';
+}
 
 function issueFeatureStyle(feature) {
     const type = feature.getGeometry().getType();
-    const c = feature.get('selected') ? ISSUE_SELECTED_COLOR : ISSUE_COLOR;
+    const flow = feature.get('flowState');
+    const c = feature.get('selected') ? ISSUE_SELECTED_COLOR
+        : flow === 'overdue' ? ISSUE_OVERDUE_COLOR : flow === 'closed' ? ISSUE_CLOSED_COLOR : ISSUE_COLOR;
     if (type === 'Point') {
         return new ol.style.Style({
             image: new ol.style.Circle({
@@ -6678,11 +7049,13 @@ function stopIssueDraw() {
 }
 
 const ISSUE_HIDDEN_STYLE = new ol.style.Style({});
+let issueTreeCache = null; // 사용자도로관리 목록(트리 응답) — 구간 요약 카드가 구간 주변 업무 이력을 찾는 데 쓴다
 
 // 트리 그룹 데이터(tree)에 담긴 전체 등록 항목의 geom을 지도에 로드한다. 트리의
 // 항목별 체크박스로 개별 표시/숨김을 제어하므로, 새로 불러올 때는 항상 숨김
 // 상태(기본값 꺼짐)로 시작한다.
 function loadIssueMapFeatures(tree) {
+    issueTreeCache = tree || [];
     const format = new ol.format.GeoJSON();
     issueVectorLayer.getSource().clear();
     (tree || []).forEach((group) => {
@@ -6693,6 +7066,7 @@ function loadIssueMapFeatures(tree) {
                 { featureProjection: map.getView().getProjection() }
             );
             feature.set('issueId', item.id);
+            feature.set('flowState', issueFlowState(item.status, item.dueDate));
             feature.setStyle(ISSUE_HIDDEN_STYLE);
             issueVectorLayer.getSource().addFeature(feature);
         });
@@ -6771,6 +7145,8 @@ function openRoadIssueModal(mode, record) {
     document.getElementById('im-team').value = record.team || '';
     document.getElementById('im-category').value = record.category || ISSUE_CATEGORIES[0];
     document.getElementById('im-status').value = record.status || '민원제기';
+    document.getElementById('im-assignee').value = record.assignee || '';
+    document.getElementById('im-due-date').value = record.due_date ? String(record.due_date).slice(0, 10) : '';
     document.getElementById('im-title').value = record.title || '';
     document.getElementById('im-content').value = record.content || '';
     document.getElementById('im-created-at').value = (mode === 'edit' && record.created_at)
@@ -6806,6 +7182,8 @@ async function saveRoadIssue() {
         category: document.getElementById('im-category').value,
         team: document.getElementById('im-team').value || null,
         status: document.getElementById('im-status').value,
+        assignee: document.getElementById('im-assignee').value.trim() || null,
+        due_date: document.getElementById('im-due-date').value || null,
         title: document.getElementById('im-title').value.trim(),
         content: document.getElementById('im-content').value || null,
     };
@@ -7000,7 +7378,7 @@ async function loadIssueTree() {
             groupNode.children.appendChild(empty);
         }
         items.forEach((item) => {
-            const leaf = buildIssueTreeLeaf(`[${item.status}] ${item.title}`, item.id, item.geomType);
+            const leaf = buildIssueTreeLeaf(`[${item.status}] ${item.title}`, item.id, item.geomType, item);
             leaf.addEventListener('click', () => {
                 document.querySelectorAll('.tree-leaf.selected').forEach((el) => el.classList.remove('selected'));
                 leaf.classList.add('selected');
@@ -7024,10 +7402,15 @@ async function loadIssueTree() {
     });
 }
 
-function buildIssueTreeLeaf(label, id, geomType) {
+function buildIssueTreeLeaf(label, id, geomType, item) {
     const icon = geomType === 'Point' ? 'fa-location-dot' : geomType === 'Polygon' ? 'fa-draw-polygon' : 'fa-route';
     const node = document.createElement('div');
     node.className = 'tree-node tree-leaf';
+    const flow = item ? issueFlowState(item.status, item.dueDate) : 'open';
+    if (flow === 'closed') node.classList.add('is-closed');
+    if (item && (item.assignee || item.dueDate)) {
+        node.title = [item.assignee ? `담당 ${item.assignee}` : '', item.dueDate ? `기한 ${item.dueDate}` : ''].filter(Boolean).join(' · ');
+    }
     const labelEl = document.createElement('div');
     labelEl.className = 'tree-node-label';
 
@@ -7042,7 +7425,7 @@ function buildIssueTreeLeaf(label, id, geomType) {
         if (feature) feature.setStyle(e.target.checked ? undefined : ISSUE_HIDDEN_STYLE);
     });
     labelEl.appendChild(visToggle);
-    labelEl.insertAdjacentHTML('beforeend', `<i class="fa-solid ${icon}" style="width:12px;font-size:0.75rem;"></i><span>${escapeHtml(label)}</span>`);
+    labelEl.insertAdjacentHTML('beforeend', `<i class="fa-solid ${icon}" style="width:12px;font-size:0.75rem;"></i><span>${escapeHtml(label)}</span>${item ? issueFlowBadgeHtml(item.status, item.dueDate) : ''}`);
     node.appendChild(labelEl);
 
     const delBtn = document.createElement('button');
@@ -7144,6 +7527,7 @@ function initRouteInfoCard() {
 // 선택으로는 건드리지 않는다(마지막으로 선택했던 구간 내용이 그대로 남는다).
 function selectRouteGroupForLeftSidebar(grade, route) {
     clearSectorSelection();
+    hideSectionSummary(); // 노선 전체를 고른 상태에서는 구간 요약을 보여 주지 않는다
     document.getElementById('ri-road-grade').textContent = grade || '-';
     document.getElementById('ri-route-name').textContent = route.route_name || '-';
     document.getElementById('ri-segment-name').textContent = '-';
@@ -7204,6 +7588,7 @@ function selectSectionForLeftSidebar(section) {
         highlightSectionGeom(section.rdid, section.bbox);
         loadSectionPanel(section.rdid);
     }
+    showSectionSummary(section);
 }
 
 // ============================================================================
@@ -7509,6 +7894,20 @@ function fhNextDueBadge(nextDue) {
     return `<span class="fh-due">${days}일 남음</span>`;
 }
 
+// 점검·보수 기록은 편집 모드를 켜지 않아도 누구나 추가한다. 이미 쓴 기록의 수정·삭제는 관리자 또는 쓴 본인만(서버도 같은 규칙).
+function fhCanModify(rec) {
+    if (!currentUser) return false;
+    return currentUser.role === 'admin' || (rec.created_by != null && String(rec.created_by) === String(currentUser.id));
+}
+
+// 점검·보수 기록을 바꾸면 지도 위 구간 요약 카드와 "점검 경과" 색칠도 새 기록을 반영하도록 다시 받는다.
+function refreshSectionViewsAfterMaintChange() {
+    const card = document.getElementById('section-summary-card');
+    if (card && !card.hidden && currentRoute && currentRoute.rdid) showSectionSummary(currentRoute);
+    sectionInspectionIndex = null;
+    if (sectionTheme === 'inspect') applySectionTheme();
+}
+
 function fhRenderMaint() {
     const body = document.getElementById('fh-body');
     const { items = [], summary } = fhCtx.maint || {};
@@ -7526,10 +7925,10 @@ function fhRenderMaint() {
                 <span class="fh-kind is-${r.kind === '점검' ? 'insp' : 'repair'}">${escapeHtml(r.kind)}</span>
                 <b class="fh-date">${escapeHtml(r.performed_on)}</b>
                 ${r.result ? `<span class="fh-result is-${FH_RESULT_CLASS[r.result] || 'mid'}">${escapeHtml(r.result)}</span>` : ''}
-                <span class="fh-card-actions fh-admin-only">
+                ${fhCanModify(r) ? `<span class="fh-card-actions">
                     <button type="button" class="fh-edit" data-id="${r.id}" aria-label="이 기록 수정"><i class="fa-solid fa-pen"></i></button>
                     <button type="button" class="fh-del" data-id="${r.id}" aria-label="이 기록 삭제"><i class="fa-solid fa-trash"></i></button>
-                </span>
+                </span>` : ''}
             </div>
             <div class="fh-card-title">${escapeHtml(r.title)}</div>
             ${r.detail ? `<div class="fh-card-detail">${escapeHtml(r.detail)}</div>` : ''}
@@ -7542,9 +7941,9 @@ function fhRenderMaint() {
         </article>`).join('');
     body.innerHTML = `
         <div class="fh-summary">${chips}</div>
-        <div class="fh-toolbar fh-admin-only"><button type="button" class="fh-add"><i class="fa-solid fa-plus"></i> 점검·보수 기록 추가</button></div>
+        <div class="fh-toolbar"><button type="button" class="fh-add"><i class="fa-solid fa-plus"></i> 점검·보수 기록 추가</button></div>
         <div id="fh-form-slot"></div>
-        <div class="fh-list">${cards || '<div class="state-msg">아직 점검·보수 기록이 없습니다.<br><span class="fh-admin-only-text">편집 모드에서 기록을 추가할 수 있습니다.</span></div>'}</div>`;
+        <div class="fh-list">${cards || '<div class="state-msg">아직 점검·보수 기록이 없습니다.<br>위의 [점검·보수 기록 추가]로 첫 기록을 남기세요.</div>'}</div>`;
     body.querySelector('.fh-add').addEventListener('click', () => fhOpenForm(null));
     body.querySelectorAll('.fh-edit').forEach((b) => b.addEventListener('click', () => fhOpenForm(Number(b.dataset.id))));
     body.querySelectorAll('.fh-del').forEach((b) => b.addEventListener('click', () => fhDelete(Number(b.dataset.id))));
@@ -7605,6 +8004,7 @@ async function fhSave(form) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) { errEl.textContent = data.error || '저장하지 못했습니다.'; return; }
         uiToast(id ? '기록을 수정했습니다.' : '기록을 추가했습니다.', 'success');
+        refreshSectionViewsAfterMaintChange();
         await fhShowTab('maint');
     } catch (e) {
         errEl.textContent = '저장하지 못했습니다. 네트워크 연결을 확인하세요.';
@@ -7622,6 +8022,7 @@ async function fhDelete(id) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '삭제하지 못했습니다.');
         uiToast('기록을 삭제했습니다.', 'success');
+        refreshSectionViewsAfterMaintChange();
         await fhShowTab('maint');
     } catch (e) {
         uiAlert(e.message || '삭제하지 못했습니다.');

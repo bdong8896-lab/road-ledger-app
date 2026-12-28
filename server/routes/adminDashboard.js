@@ -88,12 +88,40 @@ async function backupStatus() {
     return info;
 }
 
+// 사용자도로관리(민원·보수 업무 이력) 처리 현황 — 준공완료가 아닌 것을 "진행 중"으로 보고, 기한이 지난 진행 중 건을 따로 센다.
+// 담당자·처리기한 칸이 아직 없는 DB에서도 현황판이 죽지 않도록, 그 경우 기한 없이 상태별 건수만 센다.
+async function issueStats(userSigungu) {
+    const where = userSigungu ? ' WHERE sigungu_code = $1 OR sigungu_code IS NULL' : '';
+    const p = userSigungu ? [userSigungu] : [];
+    let rows;
+    let hasDue = true;
+    try {
+        ({ rows } = await pool.query(
+            `SELECT status, COUNT(*)::int AS n,
+                    COUNT(*) FILTER (WHERE status <> '준공완료' AND due_date < CURRENT_DATE)::int AS overdue,
+                    COUNT(*) FILTER (WHERE status <> '준공완료' AND due_date >= CURRENT_DATE AND due_date <= CURRENT_DATE + 7)::int AS due_soon
+             FROM road_issues${where} GROUP BY status`, p));
+    } catch (e) {
+        hasDue = false;
+        try { ({ rows } = await pool.query(`SELECT status, COUNT(*)::int AS n FROM road_issues${where} GROUP BY status`, p)); } catch (e2) { rows = []; }
+    }
+    const byStatus = rows.map((r) => ({ status: r.status, n: r.n }));
+    const total = rows.reduce((s, r) => s + r.n, 0);
+    const closed = rows.filter((r) => r.status === '준공완료').reduce((s, r) => s + r.n, 0);
+    return {
+        total, open: total - closed, closed, hasDue,
+        overdue: hasDue ? rows.reduce((s, r) => s + (r.overdue || 0), 0) : 0,
+        dueSoon: hasDue ? rows.reduce((s, r) => s + (r.due_soon || 0), 0) : 0,
+        byStatus,
+    };
+}
+
 router.get('/', async (req, res) => {
     const userSigungu = req.session.user.sigunguCode || null;
     const scope = userSigungu ? ' WHERE sigungu_code = $1 OR sigungu_code IS NULL' : '';
     const p = userSigungu ? [userSigungu] : [];
 
-    const [secRows, facilityCounts, fileCounts, sectorCount, recent, pending, logins, disk, backup] = await Promise.all([
+    const [secRows, facilityCounts, fileCounts, sectorCount, recent, pending, logins, disk, backup, issues] = await Promise.all([
         pool.query(`SELECT road_rank_name, route_no, route_name, COUNT(*)::int AS sections FROM road_sections${scope} GROUP BY road_rank_name, route_no, route_name`, p),
         Promise.all(FACILITY_TABLES.map(async (t) => {
             try { return Number((await pool.query(`SELECT COUNT(*) AS n FROM ${t}${scope}`, p)).rows[0].n); } catch (e) { return 0; }
@@ -116,6 +144,7 @@ router.get('/', async (req, res) => {
         ),
         diskInfo(),
         backupStatus(),
+        issueStats(userSigungu),
     ]);
 
     // 도로종류별 노선/구간 수
@@ -141,7 +170,7 @@ router.get('/', async (req, res) => {
         recent: recent.rows,
         pendingAccounts: pending.rows[0].n,
         logins24h: { ok: loginMap.login || 0, fail: loginMap.login_fail || 0 },
-        disk, backup,
+        disk, backup, issues,
         runningJob: job ? { stage: job.stage, done: job.done, total: job.total, currentRoute: job.currentRoute } : null,
         generatedAt: new Date().toISOString(),
     });

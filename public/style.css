@@ -2069,7 +2069,7 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 /* ---- 인쇄: 지도와 내용만 깨끗하게(사이드바·도구 모음·알림 숨김) ---- */
 @media print {
     #sidebar, #left-sidebar, #sidebarToggle, #leftSidebarToggle, #left-toolbar, #map-bottom-bar, #map-footer, #map-notice,
-    #ui-toast-wrap, .ui-modal-backdrop, #cad-overlay-panel, #splitter, #click-popup, .ol-zoom, .ol-control { display: none !important; }
+    #ui-toast-wrap, .ui-modal-backdrop, #cad-overlay-panel, #splitter, #click-popup, #section-summary-card, .ol-zoom, .ol-control { display: none !important; }
     html, body, #app { height: auto !important; overflow: visible !important; background: #fff !important; }
     #left-pane, #map-container, #map { width: 100% !important; height: 90vh !important; }
     * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -2132,9 +2132,6 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 .fh-due.is-over { color: #fff; background: var(--danger); font-weight: 700; }
 
 /* 편집 모드(관리자)에서만 보이는 것 */
-.fh-admin-only { display: none !important; }
-body.admin-mode .fh-admin-only { display: flex !important; }
-body.admin-mode .fh-admin-only-text { display: none; }
 .fh-toolbar { margin-bottom: 10px; }
 .fh-add { display: inline-flex; align-items: center; gap: 6px; background: var(--accent); color: #fff; border: none; border-radius: var(--radius-sm); padding: 7px 14px; font-size: 0.85rem; cursor: pointer; }
 .fh-add:hover { background: var(--accent-hover); }
@@ -2146,7 +2143,7 @@ body.admin-mode .fh-admin-only-text { display: none; }
 .fh-kind.is-insp { background: var(--accent); }
 .fh-kind.is-repair { background: #c26a1a; }
 .fh-date { font-variant-numeric: tabular-nums; }
-.fh-card-actions { margin-left: auto; gap: 4px; }
+.fh-card-actions { display: flex; margin-left: auto; gap: 4px; }
 .fh-card-actions button { background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px 7px; border-radius: var(--radius-sm); }
 .fh-card-actions button:hover { background: var(--hover-bg-strong); color: var(--text-primary); }
 .fh-card-actions .fh-del:hover { color: var(--danger-text); }
@@ -2187,3 +2184,77 @@ body.admin-mode .fh-admin-only-text { display: none; }
 .fh-after { color: var(--success); overflow-wrap: anywhere; }
 .fh-fields i { color: var(--text-muted); font-size: 0.7rem; margin: 0 4px; }
 .fh-tl-note { margin-top: 4px; color: var(--text-muted); font-size: 0.76rem; }
+
+/* ===== 구간 요약 카드 — 지도에서 구간을 고르면 하단 왼쪽에 뜨는 한 장 요약 ===== */
+#section-summary-card {
+    position: absolute; left: 132px; bottom: 56px; z-index: 55; width: 340px; max-width: calc(100% - 164px); /* 왼쪽 도구 모음(약 100px 폭)과 겹치지 않게 그 오른쪽에 둔다 */
+    max-height: calc(100% - 140px); overflow-y: auto;
+    background: var(--float-bg); color: var(--text-primary); border-radius: var(--radius-md);
+    box-shadow: 0 4px 18px var(--shadow-strong); font-size: 0.82rem;
+}
+#section-summary-card[hidden] { display: none; }
+#ssc-head { display: flex; align-items: flex-start; gap: 8px; padding: 10px 10px 8px 14px; border-bottom: 1px solid var(--border-dim); }
+#ssc-titles { flex: 1; min-width: 0; }
+#ssc-title { font-weight: 700; font-size: 0.95rem; overflow-wrap: anywhere; }
+#ssc-sub { color: var(--text-muted); font-size: 0.76rem; margin-top: 2px; }
+#ssc-close { background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px 6px; border-radius: var(--radius-sm); }
+#ssc-close:hover { color: var(--text-primary); background: var(--panel-light); }
+#ssc-body { padding: 4px 14px 12px; }
+#ssc-body .ssc-loading { color: var(--text-muted); padding: 10px 0; }
+.ssc-row { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border-dim); }
+.ssc-row:last-child { border-bottom: none; }
+.ssc-label { color: var(--text-muted); font-size: 0.76rem; padding-top: 1px; }
+.ssc-value { min-width: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.ssc-value .ssc-line + .ssc-line { margin-top: 3px; }
+.ssc-warn { color: #ff6b6b; font-weight: 600; }
+.ssc-ok { color: #4cc38a; }
+.ssc-muted { color: var(--text-muted); }
+.ssc-issue { display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; background: transparent; border: none; color: inherit; font: inherit; cursor: pointer; padding: 2px 4px; margin: 2px -4px 0; border-radius: var(--radius-sm); }
+.ssc-issue:hover { background: var(--panel-light); }
+.ssc-issue span.ssc-issue-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 업무 이력 처리 흐름 표시(트리·요약 카드 공용 작은 표) */
+.issue-flow-badge { display: inline-block; font-size: 0.68rem; line-height: 1; padding: 3px 5px; border-radius: 999px; margin-left: 6px; flex-shrink: 0; background: var(--panel-light); color: var(--text-muted); }
+.issue-flow-badge.overdue { background: rgba(229, 56, 59, 0.18); color: #ff6b6b; }
+.issue-flow-badge.soon { background: rgba(255, 149, 0, 0.18); color: #ffa94d; }
+#issue-tree .tree-leaf.is-closed .tree-node-label > span { opacity: 0.55; }
+
+/* ===== 도로대장 구간 색칠(주제도) 선택·범례 — 기본 레이어 패널 ===== */
+#sections-theme-box { margin: 0 8px 6px 34px; display: flex; flex-direction: column; gap: 4px; }
+#sections-theme-box label { font-size: 0.75rem; color: var(--text-muted); }
+#sections-theme-box select {
+    background: var(--panel-light); border: 1px solid var(--border-med); border-radius: var(--radius-sm);
+    color: var(--text-primary); padding: 4px 6px; font-size: 0.8rem; font-family: inherit;
+}
+#sections-theme-legend { display: flex; flex-direction: column; gap: 2px; padding: 2px 0 2px; }
+#sections-theme-legend[hidden] { display: none; }
+.stl-row { display: flex; align-items: center; gap: 8px; font-size: 0.78rem; color: var(--text-secondary); }
+.stl-swatch { width: 18px; height: 4px; border-radius: 2px; flex-shrink: 0; }
+.stl-row b { margin-left: auto; font-weight: 600; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.stl-note { font-size: 0.74rem; color: var(--text-muted); }
+
+/* 관리 콘솔 현황판 — 업무 이력 처리 현황 */
+.dash-issue-line { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 6px; }
+.dash-issue-line b { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.dash-issue-line .is-warn b { color: #ff6b6b; }
+.dash-issue-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.dash-issue-chips span { background: var(--panel-mid); border-radius: 999px; padding: 3px 9px; font-size: 0.76rem; color: var(--text-secondary); }
+
+/* 구간 요약 카드 — 점검·보수 기록 목록 */
+.ssc-sublabel { color: var(--text-muted); font-size: 0.74rem; margin-top: 6px; }
+.ssc-maint-row { display: flex; align-items: center; gap: 2px; }
+.ssc-maint-row .ssc-issue { flex: 1; min-width: 0; }
+.ssc-maint-kind { font-size: 0.68rem; line-height: 1; padding: 3px 5px; border-radius: 4px; flex-shrink: 0; background: var(--panel-light); color: var(--text-secondary); }
+.ssc-maint-kind.is-insp { color: #5aa9ff; }
+.ssc-maint-kind.is-repair { color: #ffa94d; }
+.ssc-res { font-size: 0.7rem; flex-shrink: 0; color: var(--text-muted); }
+.ssc-res.is-bad { color: #ff6b6b; font-weight: 600; }
+.ssc-res.is-ok { color: #4cc38a; }
+.ssc-maint-hist { background: transparent; border: none; color: var(--text-muted); cursor: pointer; padding: 4px 6px; border-radius: var(--radius-sm); flex-shrink: 0; }
+.ssc-maint-hist:hover { background: var(--panel-light); color: var(--text-primary); }
+.ssc-more { background: transparent; border: none; color: var(--accent-hover); cursor: pointer; font: inherit; font-size: 0.76rem; padding: 4px 0 0; }
+.ssc-more:hover { text-decoration: underline; }
+.ssc-maint-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.ssc-maint-head { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ssc-maint-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 0.74rem; }
+.ssc-maint-row .ssc-issue { padding: 4px; }

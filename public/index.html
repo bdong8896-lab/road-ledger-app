@@ -223,6 +223,13 @@
                 <button id="issue-editroute-done-btn" class="btn-squared"><span class="btn-text">완료</span></button>
                 <button id="issue-editroute-cancel-btn" class="btn-outline">취소</button>
             </div>
+            <div id="section-summary-card" hidden>
+                <div id="ssc-head">
+                    <div id="ssc-titles"><div id="ssc-title"></div><div id="ssc-sub"></div></div>
+                    <button type="button" id="ssc-close" title="요약 닫기" aria-label="요약 닫기"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div id="ssc-body"></div>
+            </div>
             <div id="click-popup">
                 <div id="click-popup-area"></div>
                 <div id="click-popup-addr"></div>
@@ -355,6 +362,18 @@
                 </div>
                 <div id="layer-panel-body">
                     <label class="layer-toggle-row"><input type="checkbox" id="layer-sections" checked><span class="layer-toggle-swatch" style="--swatch-color:#2e8bff;"></span> 도로대장 구간</label>
+                    <div id="sections-theme-box">
+                        <label for="sections-theme-select">색칠 기준</label>
+                        <select id="sections-theme-select" aria-label="도로대장 구간 색칠 기준">
+                            <option value="">기본 (파란색)</option>
+                            <option value="grade">도로 종류</option>
+                            <option value="year">준공 연대</option>
+                            <option value="length">연장</option>
+                            <option value="width">폭원</option>
+                            <option value="inspect">최근 점검 경과</option>
+                        </select>
+                        <div id="sections-theme-legend" hidden></div>
+                    </div>
                     <label class="layer-toggle-row"><input type="checkbox" id="layer-cadastral"><i class="fa-solid fa-vector-square layer-toggle-icon"></i> 지적선</label>
                     <div class="layer-toggle-group">
                         <div class="layer-toggle-row-main">
@@ -828,6 +847,8 @@
                         <option value="기타">기타</option>
                     </select>
                 </label>
+                <label>담당자<input type="text" id="im-assignee" maxlength="50" placeholder="예: 홍길동"></label>
+                <label>처리기한<input type="date" id="im-due-date"></label>
                 <label>등록일<input type="text" id="im-created-at" readonly></label>
             </div>
             <label class="field-full">제목<input type="text" id="im-title" placeholder="제목을 입력하세요"></label>
