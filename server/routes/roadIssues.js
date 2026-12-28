@@ -54,6 +54,42 @@ function normRecord(r) {
     return r;
 }
 
+// 처리 단계 기록(road_issue_history): 처리현황·담당자·처리기한이 바뀔 때마다 누가 언제 무엇을 어떻게 바꿨는지 한 줄씩 남긴다.
+// 기록이 실패해도 원래 저장은 막지 않는다(표를 만들 수 없는 환경에서도 업무 이력 자체는 동작해야 하므로).
+let historyReady = null;
+function ensureHistoryTable() {
+    if (!historyReady) {
+        historyReady = pool.query(`
+            CREATE TABLE IF NOT EXISTS road_issue_history (
+                id SERIAL PRIMARY KEY,
+                issue_id INTEGER NOT NULL REFERENCES road_issues(id) ON DELETE CASCADE,
+                changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                user_id INTEGER,
+                username VARCHAR(50),
+                kind VARCHAR(10) NOT NULL,   -- create | status | assignee | due | note
+                from_value TEXT,
+                to_value TEXT,
+                note TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_road_issue_history_issue ON road_issue_history(issue_id, changed_at);
+        `).then(() => true).catch((e) => { console.warn('[road-issues] 처리 단계 기록 표를 만들지 못해 기록 없이 동작합니다:', e.message); historyReady = Promise.resolve(false); return false; });
+    }
+    return historyReady;
+}
+async function recordHistory(issueId, user, entries) {
+    if (!entries.length || !(await ensureHistoryTable())) return;
+    try {
+        for (const e of entries) {
+            await pool.query(
+                'INSERT INTO road_issue_history (issue_id, user_id, username, kind, from_value, to_value, note) VALUES ($1,$2,$3,$4,$5,$6,$7)',
+                [issueId, user.id || null, user.username ? String(user.username).slice(0, 50) : null, e.kind, e.from ?? null, e.to ?? null, e.note ?? null]
+            );
+        }
+    } catch (err) { console.warn('[road-issues] 처리 단계 기록 실패(무시):', err.message); }
+}
+const dateStr = (v) => (v instanceof Date ? `${v.getFullYear()}-${String(v.getMonth() + 1).padStart(2, '0')}-${String(v.getDate()).padStart(2, '0')}` : (v ? String(v).slice(0, 10) : null));
+const cleanNote = (v) => { const t = String(v || '').trim().slice(0, 200); return t || null; };
+
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 200 * 1024 * 1024 } });
 
 router.use(requireAuth);
@@ -134,6 +170,16 @@ router.get('/geojson', async (req, res) => {
     res.json({ type: 'FeatureCollection', crs: { type: 'name', properties: { name: 'urn:ogc:def:crs:EPSG::5179' } }, features });
 });
 
+router.get('/:id/history', async (req, res) => {
+    const found = await pool.query('SELECT sigungu_code FROM road_issues WHERE id = $1', [req.params.id]);
+    if (!found.rows.length || outsideJurisdiction(req.session.user.sigunguCode, found.rows[0].sigungu_code)) return res.json({ items: [] });
+    if (!(await ensureHistoryTable())) return res.json({ items: [] });
+    const { rows } = await pool.query(
+        'SELECT id, changed_at, username, kind, from_value, to_value, note FROM road_issue_history WHERE issue_id = $1 ORDER BY changed_at, id', [req.params.id]
+    );
+    res.json({ items: rows });
+});
+
 router.get('/:id', async (req, res) => {
     const { rows } = await pool.query('SELECT * FROM road_issues WHERE id = $1', [req.params.id]);
     const record = normRecord(rows[0]);
@@ -169,23 +215,26 @@ router.post('/', async (req, res) => {
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8${flowVals}) RETURNING *`,
         values
     );
+    await recordHistory(rows[0].id, req.session.user, [{ kind: 'create', to: rows[0].status, note: cleanNote(body.note) }]);
     res.status(201).json({ record: normRecord(rows[0]) });
 });
 
 router.put('/:id', async (req, res) => {
     const { id } = req.params;
-    const existing = await pool.query('SELECT sigungu_code FROM road_issues WHERE id = $1', [id]);
+    const existing = await pool.query(`SELECT sigungu_code, status${req.hasFlowCols ? ', assignee, due_date' : ''} FROM road_issues WHERE id = $1`, [id]);
     if (existing.rows.length === 0) return res.status(404).json({ error: '항목을 찾을 수 없습니다.' });
     if (outsideJurisdiction(req.session.user.sigunguCode, existing.rows[0].sigungu_code)) {
         return res.status(403).json({ error: '관할 시군구 밖의 항목입니다.' });
     }
+    const before = existing.rows[0];
 
     const body = req.body || {};
     const err = validateBody(body);
     if (err) return res.status(400).json({ error: err });
 
     const userId = req.session.user.id;
-    const fields = req.hasFlowCols ? [...EDITABLE_FIELDS, ...FLOW_FIELDS] : EDITABLE_FIELDS;
+    // 담당자·처리기한은 요청에 아예 없으면(경로만 고치는 요청 등) 기존 값을 그대로 둔다 — 없는 값을 비운 것으로 보면 안 된다.
+    const fields = req.hasFlowCols ? [...EDITABLE_FIELDS, ...FLOW_FIELDS.filter((f) => body[f] !== undefined)] : EDITABLE_FIELDS;
     const setClauses = fields.map((f, i) => `${f} = $${i + 2}`);
     const values = [id, ...fields.map((f) => (body[f] === undefined || body[f] === '' ? null : body[f]))];
     let geomClause = '';
@@ -199,7 +248,18 @@ router.put('/:id', async (req, res) => {
          WHERE id = $1 RETURNING *`,
         [...values, userId]
     );
-    res.json({ record: normRecord(rows[0]) });
+    const after = normRecord(rows[0]);
+    const entries = [];
+    const note = cleanNote(body.note);
+    if (before.status !== after.status) entries.push({ kind: 'status', from: before.status, to: after.status });
+    if (req.hasFlowCols) {
+        if ((before.assignee || null) !== (after.assignee || null)) entries.push({ kind: 'assignee', from: before.assignee, to: after.assignee });
+        if (dateStr(before.due_date) !== dateStr(after.due_date)) entries.push({ kind: 'due', from: dateStr(before.due_date), to: dateStr(after.due_date) });
+    }
+    if (entries.length) entries[0].note = note;           // 메모는 이번 변경의 사유로 첫 줄에 붙인다
+    else if (note) entries.push({ kind: 'note', note });  // 바뀐 것은 없고 메모만 남긴 경우
+    await recordHistory(after.id, req.session.user, entries);
+    res.json({ record: after });
 });
 
 // 삭제는 관리자만 — road_sections와 동일한 정책. 프론트 admin-mode는 UI 노출만

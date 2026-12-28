@@ -2258,3 +2258,14 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 .ssc-maint-head { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ssc-maint-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-muted); font-size: 0.74rem; }
 .ssc-maint-row .ssc-issue { padding: 4px; }
+
+/* 업무 이력 처리 이력(타임라인) */
+#issue-history { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--panel-light); max-height: 180px; overflow-y: auto; }
+#issue-history .ih-title { font-weight: 700; font-size: 0.85rem; margin-bottom: 6px; }
+#issue-history .ih-row { display: flex; gap: 12px; padding: 5px 0; border-top: 1px solid var(--border-med); font-size: 0.82rem; line-height: 1.45; }
+#issue-history .ih-row:first-of-type { border-top: none; }
+#issue-history .ih-when { flex: 0 0 150px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+#issue-history .ih-chip { padding: 0 7px; border-radius: 9px; background: var(--chip-bg); color: var(--text-secondary); font-weight: 600; }
+#issue-history .ih-note { margin-top: 2px; color: var(--text-secondary); }
+#issue-history i { color: var(--text-muted); }
+

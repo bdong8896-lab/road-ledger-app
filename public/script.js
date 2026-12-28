@@ -1780,6 +1780,84 @@ function hitRouteLine(pixel) {
     return pick(routeHighlightLayer) || (registeredSectionsLayer.getVisible() ? pick(registeredSectionsLayer) : null);
 }
 
+// ---------- 거리표(km) 위치: 구간 시점에서 지도 선을 따라간 거리 ----------
+const KM_EARTH_R = 6371008.8;
+function kmHaversineM(a, b) {
+    const rad = (d) => (d * Math.PI) / 180;
+    const h = Math.sin(rad(b[1] - a[1]) / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(rad(b[0] - a[0]) / 2) ** 2;
+    return 2 * KM_EARTH_R * Math.asin(Math.sqrt(h));
+}
+// 지도 선(feature)의 시작점에서 coordinate(지도 좌표)에 가장 가까운 선 위 지점까지의 거리(km).
+// 지도 선 길이가 구간 연장과 거의 같으면(5% 안) 연장 기준으로 환산해 표(연장)와 숫자가 맞게 한다. 구하지 못하면 null.
+function kmAlongSection(feature, coordinate) {
+    try {
+        const geom = feature && feature.getGeometry && feature.getGeometry();
+        if (!geom) return null;
+        const type = geom.getType();
+        const parts = type === 'LineString' ? [geom.getCoordinates()] : type === 'MultiLineString' ? geom.getCoordinates() : null;
+        if (!parts) return null;
+        const proj = map.getView().getProjection();
+        const ll = parts.map((p) => p.map((c) => ol.proj.toLonLat(c, proj)));
+        const target = ol.proj.toLonLat(coordinate, proj);
+        const cosLat = Math.cos((target[1] * Math.PI) / 180);
+        let total = 0; let best = Infinity; let bestAlong = 0;
+        for (const p of ll) {
+            for (let i = 1; i < p.length; i++) {
+                const segLen = kmHaversineM(p[i - 1], p[i]);
+                // 선분 위 가장 가까운 점(작은 범위라 평면 근사)
+                const dx = (p[i][0] - p[i - 1][0]) * cosLat; const dy = p[i][1] - p[i - 1][1];
+                const len2 = dx * dx + dy * dy;
+                let t = len2 ? (((target[0] - p[i - 1][0]) * cosLat) * dx + (target[1] - p[i - 1][1]) * dy) / len2 : 0;
+                t = Math.max(0, Math.min(1, t));
+                const ex = (p[i - 1][0] + (p[i][0] - p[i - 1][0]) * t - target[0]) * cosLat; const ey = p[i - 1][1] + (p[i][1] - p[i - 1][1]) * t - target[1];
+                const d2 = ex * ex + ey * ey;
+                if (d2 < best) { best = d2; bestAlong = total + segLen * t; }
+                total += segLen;
+            }
+        }
+        if (!total) return null;
+        const attr = currentRoute && Number(currentRoute.length_m);
+        const scale = attr > 0 && Math.abs(total - attr) / attr <= 0.05 ? attr / total : 1;
+        return (bestAlong * scale) / 1000;
+    } catch (e) { return null; }
+}
+
+// "장어선 2.3km", "장어선 1구간 2.3km", "0106-001 2.3km" 처럼 노선과 km를 함께 쓴 검색어를 가려낸다.
+function parseKmQuery(q) {
+    const m = /^(.*?)\s*(\d+(?:\.\d+)?)\s*(?:km|㎞|키로|k)\s*$/i.exec(String(q || '').trim());
+    if (!m) return null;
+    let route = m[1].trim(); const km = Number(m[2]);
+    if (!route || !Number.isFinite(km)) return null;
+    let sect = null;
+    let mm = /^(\d{4})\s*[-\s]\s*(\d{1,3})$/.exec(route);
+    if (mm) { route = mm[1]; sect = mm[2]; }
+    else if ((mm = /^(.*?)\s*[-\s]?\s*(\d{1,3})\s*구간$/.exec(route)) && mm[1]) { route = mm[1].trim(); sect = mm[2]; }
+    return { route, sect, km };
+}
+function renderKmRow(it, kmq) {
+    const div = document.createElement('div');
+    div.className = 'search-result-item';
+    const name = `${escapeHtml(it.routeName || '(노선명 없음)')} ${escapeHtml(it.routeNo ? routeNoLabel(it.routeNo) : '')}`;
+    const sectText = it.sect ? `${escapeHtml(it.sect)}구간` : '';
+    if (it.status === 'ok') {
+        div.innerHTML = `<div><span class="sr-grade">[${escapeHtml(it.rank || '-')}]</span>${name} <b>${kmq.km}km 지점</b></div>
+            <div class="sr-sub"><span>${it.sectorFrom.toFixed(1)}~${it.sectorTo.toFixed(1)}km 구간 · 구간 시점 기준</span><span class="sr-id">${sectText}</span></div>`;
+        div.addEventListener('click', () => {
+            // 구간을 먼저 선택(지도가 그 구간 전체로 맞춰진다)한 다음, 잠시 뒤 그 지점으로 확대 이동해 깜빡여 보여 준다
+            selectSectionForLeftSidebar({ rdid: it.rdid, road_grade: it.rank, road_rank_name: it.rank, route_no: it.routeNo, route_name: it.routeName, sect: it.sect, length_m: it.lengthM });
+            setTimeout(() => {
+                const pt = ol.proj.fromLonLat([it.lon, it.lat], map.getView().getProjection());
+                highlightFacilityFeature(new ol.Feature(new ol.geom.Point(pt)));   // 그 지점을 깜빡여 보여 주고
+                map.getView().animate({ center: pt, zoom: 17, duration: 500 });    // 주변이 보이는 정도로만 확대한다
+            }, 900);
+        });
+    } else {
+        const why = it.status === 'beyond' ? `연장 ${it.lengthM ? (it.lengthM / 1000).toFixed(2) + 'km' : ''}보다 멀어 찾을 수 없음` : '지도 선이 없어 위치를 계산할 수 없음';
+        div.innerHTML = `<div style="opacity:.6"><span class="sr-grade">[${escapeHtml(it.rank || '-')}]</span>${name}</div><div class="sr-sub"><span>${why}</span><span class="sr-id">${sectText}</span></div>`;
+    }
+    return div;
+}
+
 function initFacilityHoverPopup() {
     const el = document.getElementById('facility-hover-popup');
     const titleEl = document.getElementById('fhp-title');
@@ -1847,11 +1925,13 @@ function initFacilityHoverPopup() {
             // 전체보기일 때 비어있거나 다른 구간일 수 있어 sector.sect를 우선한다.
             titleEl.textContent = sector ? `${routeName}(${sector.sect}구간)` : routeName;
             let counts = currentRouteFacilityCounts;
+            const kmHere = kmAlongSection(routeFeature, evt.coordinate);
+            const kmText = kmHere === null ? '' : `${kmHere.toFixed(2)}km 지점 · `;
             if (sector) {
-                subtitleEl.textContent = `${sector.sect_st.toFixed(2)}~${sector.sect_ed.toFixed(2)}km 구간 시설 수`;
+                subtitleEl.textContent = `${kmText}${sector.sect_st.toFixed(2)}~${sector.sect_ed.toFixed(2)}km 구간 시설 수`;
                 counts = currentRouteSectorCounts[sector.sect_st.toFixed(1)] || {};
             } else {
-                subtitleEl.textContent = '시설물 개수';
+                subtitleEl.textContent = `${kmText}시설물 개수`;
             }
             gridEl.innerHTML = ROAD_FACILITY_TYPES
                 .map((name) => `<div class="fhp-item"><span>${escapeHtml(name)}</span><span>${Number(counts[name] || 0).toLocaleString()}</span></div>`)
@@ -3068,6 +3148,25 @@ async function runUnifiedSearch(page) {
     const pagerEl = document.getElementById('search-results-pager');
     wrapEl.innerHTML = '<div style="color:var(--text-muted);padding:8px;">검색 중...</div>';
     pagerEl.innerHTML = '';
+
+    // 노선 + km 검색("장어선 2.3km") — 해당하면 그 위치 결과만 보여 준다(노선이 하나도 안 맞으면 아래 일반 검색으로 넘어간다)
+    const kmq = (currentSearchCategory === '전체' || currentSearchCategory === '노선') ? parseKmQuery(query) : null;
+    if (kmq) {
+        try {
+            const params = new URLSearchParams({ q: kmq.route, km: String(kmq.km) });
+            if (kmq.sect) params.set('sect', kmq.sect);
+            const kd = await fetch('/api/sections/km-position?' + params.toString()).then((r) => r.json());
+            if (kd.items && kd.items.length) {
+                wrapEl.innerHTML = '';
+                const hint = document.createElement('div');
+                hint.style.cssText = 'color:var(--text-muted);padding:4px 8px;font-size:0.78rem;';
+                hint.textContent = `'${kmq.route}' ${kmq.km}km — 구간 시점에서 지도 선을 따라간 거리 기준입니다. 누르면 그 위치로 이동합니다.`;
+                wrapEl.appendChild(hint);
+                kd.items.forEach((it) => wrapEl.appendChild(renderKmRow(it, kmq)));
+                return;
+            }
+        } catch (e) { /* 일반 검색으로 */ }
+    }
 
     if (currentSearchCategory === '전체') {
         const [place, road, parcel, myroutes, facility] = await Promise.all([
@@ -4991,11 +5090,19 @@ function renderChecksResult(r) {
     const mm = r.ids.mismatch;
     const mmHtml = mm.items.map((i) => `<div class="rp-item"><b>${escapeHtml(i.kind)}</b> ${escapeHtml(i.rdid)}<div class="rp-sub">ID 안의 도로종류/노선/구간: ${escapeHtml(i.idKey)} ≠ 데이터 값: ${escapeHtml(i.rowKey)}</div></div>`).join('');
     const offHint = `기준 ${off.thresholdM}m · 점검한 시설물 ${off.checked.toLocaleString()}건${off.noGeomSections ? ` · 지도 선이 없어 점검하지 못한 구간 ${off.noGeomSections}개` : ''}${off.unmatched ? ` · 구간과 연결되지 않은 시설물 ${off.unmatched.toLocaleString()}건 제외` : ''}`;
+    const cons = r.consistency;
+    const consItem = (i) => `<div class="rp-item"><b>${escapeHtml(i.label)}</b>${i.kind ? ' <span class="rp-sub">' + escapeHtml(i.kind) + ' ' + escapeHtml(i.rdid) + '</span>' : ''}<div class="rp-sub">${escapeHtml(i.reason)}</div></div>`;
+    const consGroups = cons ? [
+        rpGroup('구간 연장 불일치', cons.length.total, `지도 선의 길이와 연장 속성이 5% 넘게 다르거나, 같은 노선의 두 구간에서 선이 서로 바뀐 경우 · 점검한 구간 ${cons.checked.toLocaleString()}건`, cons.length.items.map(consItem).join(''), cons.length.total > cons.length.items.length),
+        rpGroup('시설물 위치가 구간 연장 밖', cons.beyond.total, '시설물의 위치(시점에서 km)가 구간 연장보다 먼 경우 — 위치나 연장이 틀렸을 수 있습니다', cons.beyond.items.map(consItem).join(''), cons.beyond.total > cons.beyond.items.length),
+        rpGroup('500m 구간선과 연장 불일치', cons.sectors.total, '500m 구간선의 마지막 km가 구간 연장과 다른 경우', cons.sectors.items.map(consItem).join(''), cons.sectors.total > cons.sectors.items.length),
+    ] : [];
     el.innerHTML = [
         rpGroup('중복 노선', dup.total, '같은 노선번호·이름·구간이 겹쳐 등록된 곳', dupHtml, dup.total > dup.items.length),
         rpGroup('노선에서 벗어난 시설물', off.total, offHint, offHtml, off.total > off.items.length),
         rpGroup('시설물 ID 중복', x.total, '같은 ID가 둘 이상의 시설물 종류에 있는 경우', xHtml, x.capped),
         rpGroup('시설물 ID 불일치', mm.total, 'ID에 들어 있는 도로종류·노선번호·구간이 데이터 값과 다른 경우', mmHtml, mm.total > mm.items.length),
+        ...consGroups,
         `<div class="rp-hint">점검 시각 ${fmtDateTimeKo(r.generatedAt)} · ${(r.elapsedMs / 1000).toFixed(1)}초</div>`,
     ].join('');
     el.querySelectorAll('.rp-item button').forEach((b) => b.addEventListener('click', () => {
@@ -7134,6 +7241,29 @@ async function finishEditRoute(save) {
     document.getElementById('issue-modal-overlay').style.display = 'flex';
 }
 
+// ---------- 사용자도로관리: 처리 이력(처리현황·담당자·처리기한이 바뀐 기록) ----------
+function issueHistoryText(h) {
+    const v = (x) => (x ? escapeHtml(x) : '<i>없음</i>');
+    if (h.kind === 'create') return `등록${h.to_value ? ` <span class="ih-chip">${escapeHtml(h.to_value)}</span>` : ''}`;
+    if (h.kind === 'status') return `처리현황 <span class="ih-chip">${v(h.from_value)}</span> → <span class="ih-chip">${v(h.to_value)}</span>`;
+    if (h.kind === 'assignee') return `담당자 ${v(h.from_value)} → <b>${v(h.to_value)}</b>`;
+    if (h.kind === 'due') return `처리기한 ${v(h.from_value)} → <b>${v(h.to_value)}</b>`;
+    return '메모';
+}
+async function loadIssueHistory(record) {
+    const box = document.getElementById('issue-history');
+    box.hidden = true;
+    let items = [];
+    try { items = (await fetch(`/api/road-issues/${record.id}/history`).then((r) => r.json())).items || []; } catch (e) { return; }
+    // 이 기능 이전에 등록된 항목은 '등록' 줄이 없어서 등록일로 대신 채운다
+    if (!items.some((h) => h.kind === 'create') && record.created_at) items = [{ kind: 'create', changed_at: record.created_at, username: null, to_value: null }, ...items];
+    if (!items.length) return;
+    box.innerHTML = `<div class="ih-title">처리 이력</div>${items.map((h) => `<div class="ih-row">
+        <div class="ih-when">${escapeHtml(new Date(h.changed_at).toLocaleString('ko-KR', { dateStyle: 'short', timeStyle: 'short' }))}${h.username ? ' · ' + escapeHtml(h.username) : ''}</div>
+        <div class="ih-what">${issueHistoryText(h)}${h.note ? `<div class="ih-note">${escapeHtml(h.note)}</div>` : ''}</div></div>`).join('')}`;
+    box.hidden = false;
+}
+
 // ---------- 사용자도로관리: 등록/수정 모달 ----------
 function openRoadIssueModal(mode, record) {
     issueModalMode = mode;
@@ -7159,10 +7289,13 @@ function openRoadIssueModal(mode, record) {
     document.getElementById('issue-delete-btn').style.display =
         (mode === 'edit' && document.body.classList.contains('admin-mode')) ? '' : 'none';
 
+    document.getElementById('im-note').value = '';
     if (mode === 'edit') {
         loadIssueFileList(record.id);
+        loadIssueHistory(record);
     } else {
         renderIssueFileList([], []);
+        document.getElementById('issue-history').hidden = true;
     }
 
     document.getElementById('issue-modal-overlay').style.display = 'flex';
@@ -7186,6 +7319,7 @@ async function saveRoadIssue() {
         due_date: document.getElementById('im-due-date').value || null,
         title: document.getElementById('im-title').value.trim(),
         content: document.getElementById('im-content').value || null,
+        note: document.getElementById('im-note').value.trim() || null,
     };
     const statusEl = document.getElementById('issue-modal-status');
     if (!body.title) { statusEl.textContent = '제목을 입력해주세요.'; return; }

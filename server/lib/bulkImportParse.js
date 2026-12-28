@@ -16,6 +16,7 @@ const path = require('path');
 const { GOV_LAYER_MAP } = require('./govLayerMap');
 const { parseDbf } = require('./dbfParser');
 const { parseShp } = require('./shpParser');
+const { buildRoute, distToRoute, samplePoints, OFF_ROUTE_SKIP } = require('./routeGeom');
 const { detectCrs, reprojectGeometry, KRRIS_REQUIRED_EPSG, checkCoordinatePosition, shpHeaderBbox } = require('./crsRegistry');
 const { getTableLabels } = require('./schemaLabels');
 const { columnCodeSet } = require('./govColumnCodes');
@@ -208,6 +209,7 @@ async function parseDelivery(extractDir) {
     const sectionRecords = []; // { deliveryRoot, row, geom } — A0020000(도로대장총괄) 레코드, 루트별로 구분
 
     // 납품 데이터 점검 집계(레이어 밖에서 모으는 것들)
+    const facilityReach = new Map();   // 납품 루트 -> 시설물 위치(sect_st, km)가 가장 먼 레코드 — 구간 연장보다 먼지 확인용
     const rootIssues = new Map();      // 납품 루트 -> { nn, code, dup, geom, encoding, mismatch } 구간별 요약표용
     const bump = (root, key, n = 1) => {
         if (!rootIssues.has(root)) rootIssues.set(root, { nn: 0, code: 0, dup: 0, geom: 0, encoding: 0, mismatch: 0, position: 0 });
@@ -516,6 +518,18 @@ async function parseDelivery(extractDir) {
                         });
                     }
 
+                    // 점검 4) 시설물 위치(시점으로부터의 거리, km)가 구간 연장보다 먼 시설물 — 총괄의 연장이나 시설물 위치 중 하나가 틀린 것이다.
+                    if (code !== 'A0020000') {
+                        rows.forEach((rec, i) => {
+                            const st = Number(rec.row.sect_st);
+                            if (isBlank(rec.row.sect_st) || !Number.isFinite(st) || st <= 0) return;
+                            const cur = facilityReach.get(rec.deliveryRoot);
+                            if (cur && cur.km >= st) return;
+                            const pkVal = rec.row[layer.pkColumn];
+                            facilityReach.set(rec.deliveryRoot, { km: st, koreanName: layerDef.koreanName, pk: isBlank(pkVal) ? `(${dbfName} ${i + 1}번째 행)` : String(pkVal) });
+                        });
+                    }
+
                     layer.newRecords.push(...rows);
                     // A0020000(도로대장총괄) 자체가 필수 필드 누락이면 road_sections 동기화도
                     // 시도하지 않는다 — gov_section INSERT를 건너뛰는 것과 같은 원칙.
@@ -536,7 +550,7 @@ async function parseDelivery(extractDir) {
 
     const krris = buildKrrisChecks(layers);
     const ignoredLayerFiles = findIgnoredLayerFiles(allFiles);
-    const integrity = buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodingIssues, routeMismatches, ignoredLayerFiles });
+    const integrity = buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodingIssues, routeMismatches, ignoredLayerFiles, facilityReach });
     for (const l of layers) { l.pkSeen = null; l.dupGroups = null; } // 큰 Map은 점검이 끝나면 비운다
 
     const blockingWarnings = [
@@ -585,7 +599,7 @@ function byLayerNumber(a, b) {
     return String(a.code).localeCompare(String(b.code));
 }
 
-function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodingIssues, routeMismatches, ignoredLayerFiles }) {
+function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodingIssues, routeMismatches, ignoredLayerFiles, facilityReach }) {
     // ID 중복(신규 파일 안에서 같은 ID가 두 번 이상) / 신규와 삭제에 같은 ID
     const idDuplicates = [];
     const deleteConflicts = [];
@@ -658,9 +672,98 @@ function buildIntegrity({ layers, deliveries, sectionRecords, rootIssues, encodi
     }
     sections.sort((a, b) => a.deliveryCode.localeCompare(b.deliveryCode));
 
-    const integrity = { idDuplicates, idDuplicateTotal, idDuplicateRecords, deleteConflicts, deleteConflictTotal, geometry, encoding: [...encodingIssues].sort((a, b) => String(a.deliveryCode).localeCompare(String(b.deliveryCode)) || byLayerNumber(a, b) || String(a.file).localeCompare(String(b.file))), routeMismatch, sections };
+    const integrity = { idDuplicates, idDuplicateTotal, idDuplicateRecords, deleteConflicts, deleteConflictTotal, geometry, encoding: [...encodingIssues].sort((a, b) => String(a.deliveryCode).localeCompare(String(b.deliveryCode)) || byLayerNumber(a, b) || String(a.file).localeCompare(String(b.file))), routeMismatch, sections, lengthCheck: { ...checkSectionLengths(sectionRecords, facilityReach), offRoute: checkFacilityOffRoute(layers, sectionRecords) } };
     integrity.messages = integrityMessages(integrity);
     return integrity;
+}
+
+// ---- 구간 연장 점검 ----
+// 총괄(A0020000)의 선(SHP) 길이를 재서 연장(LENTH) 속성과 비교한다. 같은 노선의 두 구간에서 선이나 속성이 서로 바뀌면
+// (예: 001의 선이 002 것) 지도에는 엉뚱한 선이 그려지는데, 값 하나하나는 정상으로 보여 다른 점검에 걸리지 않는다.
+const LENGTH_TOLERANCE = 0.05;   // 선 길이와 연장이 5%까지 다른 건 측량·반올림 차이로 본다(실제 납품은 대부분 0.2% 안)
+const LENGTH_MIN_DIFF_M = 10;    // 짧은 구간에서 몇 m 차이로 걸리지 않게
+function lineLengthM(geom) {
+    if (!geom || !geom.coordinates) return null;
+    const lines = geom.type === 'MultiLineString' ? geom.coordinates : geom.type === 'LineString' ? [geom.coordinates] : null;
+    if (!lines) return null;
+    const R = 6371008.8; const rad = (d) => (d * Math.PI) / 180;
+    let total = 0;
+    for (const l of lines) {
+        for (let i = 1; i < l.length; i++) {
+            const a = l[i - 1]; const b = l[i];
+            const dLat = rad(b[1] - a[1]); const dLon = rad(b[0] - a[0]);
+            const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a[1])) * Math.cos(rad(b[1])) * Math.sin(dLon / 2) ** 2;
+            total += 2 * R * Math.asin(Math.sqrt(h));
+        }
+    }
+    return total;
+}
+// 시설물이 자기 구간의 선(같은 납품의 도로대장총괄 선)에서 멀리 떨어진 경우 — 좌표계·위치 입력 오류나 다른 구간 시설물이 섞인 경우다.
+// 서버의 데이터 점검(관리 콘솔)과 같은 기준(기본 200m)을 등록 전에 미리 적용한다. 면·구역 레이어는 뺀다.
+const OFF_ROUTE_M = 200;
+function checkFacilityOffRoute(layers, sectionRecords) {
+    const routes = new Map();
+    for (const s of sectionRecords) {
+        if (!s.geom || routes.has(s.deliveryRoot)) continue;
+        const r = buildRoute(s.geom);
+        if (r) routes.set(s.deliveryRoot, { route: r, deliveryCode: s.deliveryCode });
+    }
+    const out = [];
+    for (const l of layers) {
+        if (OFF_ROUTE_SKIP.has(l.table)) continue;
+        const groups = new Map();
+        for (const rec of l.newRecords) {
+            const info = routes.get(rec.deliveryRoot);
+            if (!info || !rec.geom) continue;
+            const pts = samplePoints(rec.geom);
+            if (!pts.length) continue;
+            let d = Infinity;
+            for (const c of pts) { d = Math.min(d, distToRoute(info.route, c[0], c[1], OFF_ROUTE_M)); if (d <= OFF_ROUTE_M) break; }
+            if (d <= OFF_ROUTE_M) continue;
+            if (!groups.has(rec.deliveryRoot)) groups.set(rec.deliveryRoot, { deliveryCode: info.deliveryCode, code: l.code, koreanName: l.koreanName, count: 0, maxM: 0, samples: [] });
+            const g = groups.get(rec.deliveryRoot);
+            g.count++; g.maxM = Math.max(g.maxM, d);
+            if (g.samples.length < 3) { const pk = rec.row[l.pkColumn]; g.samples.push({ pk: isBlank(pk) ? '(ID 없음)' : String(pk), m: Math.round(d) }); }
+        }
+        out.push(...groups.values());
+    }
+    return out;
+}
+
+function checkSectionLengths(sectionRecords, facilityReach) {
+    const items = [];
+    for (const s of sectionRecords) {
+        const attr = Number(s.row.lenth);
+        const geo = lineLengthM(s.geom);
+        if (!Number.isFinite(attr) || attr <= 0 || geo === null) continue;
+        items.push({
+            root: s._root || s.deliveryRoot, deliveryCode: s.deliveryCode,
+            roadNo: isBlank(s.row.road_no) ? '' : String(Number(s.row.road_no)),
+            roadName: String(s.row.road_name || '').trim(),
+            sect: isBlank(s.row.sect) ? '' : String(s.row.sect).trim().padStart(3, '0'),
+            attr, geo,
+            bad: Math.abs(geo - attr) > LENGTH_MIN_DIFF_M && Math.abs(geo - attr) / attr > LENGTH_TOLERANCE,
+        });
+    }
+    const near = (a, b) => b > 0 && Math.abs(a - b) <= LENGTH_MIN_DIFF_M || (b > 0 && Math.abs(a - b) / b <= LENGTH_TOLERANCE);
+    const swaps = []; const swapped = new Set(); const mismatches = [];
+    for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+            const A = items[i]; const B = items[j];
+            if (!A.bad || !B.bad || !A.roadNo || A.roadNo !== B.roadNo) continue;
+            if (near(A.geo, B.attr) && near(B.geo, A.attr)) { swaps.push({ a: A, b: B }); swapped.add(A); swapped.add(B); }
+        }
+    }
+    for (const it of items) if (it.bad && !swapped.has(it)) mismatches.push(it);
+    const over = [];
+    const bySection = new Map(items.map((it) => [it.root, it]));
+    for (const [root, r] of facilityReach || []) {
+        const it = bySection.get(root);
+        if (!it || swapped.has(it)) continue;   // 서로 바뀐 구간은 위 지적으로 설명되므로 겹쳐 말하지 않는다
+        if (r.km * 1000 > it.attr * 1.1 + 100) over.push({ deliveryCode: it.deliveryCode, roadName: it.roadName, roadNo: it.roadNo, sect: it.sect, attr: it.attr, km: r.km, koreanName: r.koreanName, pk: r.pk });
+    }
+    const slim = (it) => ({ deliveryCode: it.deliveryCode, roadName: it.roadName, roadNo: it.roadNo, sect: it.sect, attr: Math.round(it.attr), geo: Math.round(it.geo) });
+    return { swaps: swaps.map((x) => ({ a: slim(x.a), b: slim(x.b) })), mismatches: mismatches.map(slim), facilityOver: over };
 }
 
 // 화면·API로 내보내는 모양 — 서버 임시 폴더 경로(_root)를 뺀다.
@@ -737,6 +840,22 @@ function integrityMessages(integ) {
         const values = [...g.values.entries()].sort((a, b) => b[1] - a[1]).slice(0, 5).map(([v, n]) => `${v}(${n.toLocaleString()}건)`).join(', ');
         const layerText = g.layers.slice(0, 4).join(', ') + (g.layers.length > 4 ? ` 외 ${g.layers.length - 4}개 레이어` : '');
         warnings.push(`납품 ${g.deliveryCode}: ${fieldLabel[g.field]}가 관리번호의 값(${g.expected})과 다른 레코드가 ${g.count.toLocaleString()}건 있습니다 — 파일의 값: ${values}. 이 레코드는 관리번호 폴더와 다른 노선·구간으로 등록됩니다. (${layerText})`);
+    }
+
+    const lc = integ.lengthCheck || { swaps: [], mismatches: [], facilityOver: [], offRoute: [] };
+    const m = (n) => Number(n).toLocaleString();
+    const secLabel = (x) => `${x.roadName ? x.roadName + ' ' : ''}${x.roadNo.padStart(4, '0')} ${x.sect}구간`;
+    for (const { a, b } of lc.swaps) {
+        warnings.push(`${secLabel(a)}(납품 ${a.deliveryCode})과 ${secLabel(b)}(납품 ${b.deliveryCode})의 도로대장총괄(A0020000)이 서로 바뀐 것으로 보입니다 — ${a.sect}구간은 연장 ${m(a.attr)}m인데 선은 ${m(a.geo)}m, ${b.sect}구간은 연장 ${m(b.attr)}m인데 선은 ${m(b.geo)}m이고, 선 길이를 맞바꾸면 둘 다 맞습니다. 두 구간의 총괄 SHP(또는 DBF)가 뒤바뀌지 않았는지 원본에서 확인하세요.`);
+    }
+    for (const x of lc.mismatches) {
+        warnings.push(`${secLabel(x)}(납품 ${x.deliveryCode}): 도로대장총괄 선의 길이(${m(x.geo)}m)가 연장 속성(${m(x.attr)}m)과 ${Math.round(Math.abs(x.geo - x.attr) / x.attr * 100)}% 다릅니다 — 선이 다른 구간 것이거나 연장 값이 틀렸을 수 있습니다.`);
+    }
+    for (const g of lc.offRoute || []) {
+        warnings.push(`납품 ${g.deliveryCode} ${g.koreanName}(${g.code}): 자기 구간의 선에서 ${OFF_ROUTE_M}m 넘게 떨어진 시설물이 ${g.count.toLocaleString()}건 있습니다(가장 먼 것 약 ${Math.round(g.maxM).toLocaleString()}m) — 위치(좌표)가 틀렸거나 다른 구간의 시설물이 섞였을 수 있습니다. 예: ${g.samples.map((x) => `${x.pk}(${x.m.toLocaleString()}m)`).join(', ')}`);
+    }
+    for (const x of lc.facilityOver) {
+        warnings.push(`${secLabel(x)}(납품 ${x.deliveryCode}): 연장 ${m(x.attr)}m인데 ${x.koreanName} ${x.pk}의 위치가 시점에서 ${x.km}km로 구간 끝을 넘습니다 — 시설물 위치나 구간 연장이 틀렸을 수 있습니다.`);
     }
 
     for (const s of integ.sections) {
@@ -880,4 +999,4 @@ function krrisDefectRows(parsed) {
     return rows;
 }
 
-module.exports = { parseDelivery, krrisDefectRows, setTableColumnProvider, publicIntegrity };
+module.exports = { parseDelivery, krrisDefectRows, setTableColumnProvider, publicIntegrity, checkSectionLengths, integrityMessages, checkFacilityOffRoute };

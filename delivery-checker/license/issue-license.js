@@ -24,6 +24,13 @@ const PUBLIC_PATH = path.join(__dirname, 'public-key.json');
 const b64u = (buf) => Buffer.from(buf).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const pad2 = (n) => String(n).padStart(2, '0');
 
+// 예전에 BOM 없이 만든 발급 기록도 한 번 고쳐 둔다 — 내용은 그대로 두고 맨 앞에 BOM만 붙인다.
+function ensureBom(file) {
+    const buf = fs.readFileSync(file);
+    if (buf.length >= 3 && buf[0] === 0xEF && buf[1] === 0xBB && buf[2] === 0xBF) return;
+    fs.writeFileSync(file, Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), buf]));
+}
+
 function die(msg) { console.error(msg); process.exit(1); }
 
 function init() {
@@ -55,6 +62,9 @@ function issue(codeArg, days, name) {
     const memo = String(name || '').replace(/[|\r\n]/g, ' ').slice(0, 60);
     const payload = Buffer.from(['v1', req, exp, issued, memo].join('|'), 'utf8');
     const token = b64u(payload) + '.' + b64u(crypto.sign(null, payload, privateKey));
+    // 엑셀은 BOM 없는 UTF-8 CSV를 ANSI로 읽어 한글이 깨진다 — 새 파일이면 맨 앞에 BOM을 붙인다(이어 쓰는 파일은 이미 붙어 있다).
+    if (!fs.existsSync(LOG_PATH) || fs.statSync(LOG_PATH).size === 0) fs.writeFileSync(LOG_PATH, '\uFEFF');
+    else ensureBom(LOG_PATH);
     fs.appendFileSync(LOG_PATH, `${now.toISOString()},${formatRequestCode(req)},${exp},"${memo.replace(/"/g, '""')}"\n`);
     console.log(`신청 코드: ${formatRequestCode(req)}   사용 기간: ${expLabel}${memo ? `   메모: ${memo}` : ''}`);
     console.log('\n아래 활성화 코드를 한 줄 그대로 받는 사람에게 전달하세요(이 PC 전용):\n');

@@ -4,14 +4,10 @@
 //   3) 시설물 ID 문제: 같은 ID가 여러 테이블에 있는 경우, ID에 들어 있는 노선 정보(도로종류/노선번호/구간)가 행의 값과 다른 경우
 const pool = require('../db');
 const { GOV_LAYER_MAP } = require('./govLayerMap');
+const { lineParts, buildRoute, distToRoute, samplePoints, geomLengthM, OFF_ROUTE_SKIP } = require('./routeGeom');
 
 const LAYERS = Object.values(GOV_LAYER_MAP).filter((l) => l.pkColumn === 'rdid');
 const KIND = new Map(LAYERS.map((l) => [l.table, l.koreanName.replace(/^\d+\./, '')]));
-// 위치가 "노선 위"가 아니라 면/구역이거나 노선 전체를 대표하는 레이어는 거리 점검에서 뺀다.
-const OFF_ROUTE_SKIP = new Set([
-    'gov_section', 'gov_realnth', 'gov_landuse', 'gov_road_area', 'gov_occupy_pg', 'gov_occupy_pl', 'gov_occupy_pt',
-    'gov_detour_road', 'gov_pay_road', 'gov_interchange',
-]);
 const MAX_ITEMS = 300;
 const yieldLoop = () => new Promise((r) => setImmediate(r));
 
@@ -64,67 +60,6 @@ async function checkDuplicateRoutes(user) {
 }
 
 // ---------- 2) 노선에서 벗어난 시설물 ----------
-function lineParts(geom) {
-    if (!geom) return [];
-    if (geom.type === 'LineString') return [geom.coordinates];
-    if (geom.type === 'MultiLineString') return geom.coordinates;
-    return [];
-}
-
-function buildRoute(geom) {
-    const parts = lineParts(geom).filter((p) => p.length >= 2);
-    if (!parts.length) return null;
-    let lat0 = 0; let n = 0;
-    for (const p of parts) for (const c of p) { lat0 += c[1]; n++; }
-    lat0 /= n;
-    const kx = 111320 * Math.cos((lat0 * Math.PI) / 180);
-    const ky = 110574;
-    const segs = [];
-    let minX = Infinity; let minY = Infinity; let maxX = -Infinity; let maxY = -Infinity;
-    for (const p of parts) {
-        for (let i = 0; i < p.length; i++) {
-            const x = p[i][0] * kx; const y = p[i][1] * ky;
-            minX = Math.min(minX, x); minY = Math.min(minY, y); maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
-            if (i > 0) segs.push([p[i - 1][0] * kx, p[i - 1][1] * ky, x, y]);
-        }
-    }
-    return { kx, ky, segs, bbox: [minX, minY, maxX, maxY] };
-}
-
-function distToRoute(route, lon, lat, stopBelow) {
-    const px = lon * route.kx; const py = lat * route.ky;
-    let best = Infinity;
-    for (const s of route.segs) {
-        const dx = s[2] - s[0]; const dy = s[3] - s[1];
-        const len2 = dx * dx + dy * dy;
-        let t = len2 ? ((px - s[0]) * dx + (py - s[1]) * dy) / len2 : 0;
-        t = Math.max(0, Math.min(1, t));
-        const ex = s[0] + t * dx - px; const ey = s[1] + t * dy - py;
-        const d2 = ex * ex + ey * ey;
-        if (d2 < best) { best = d2; if (stopBelow && best < stopBelow * stopBelow) return Math.sqrt(best); }
-    }
-    return Math.sqrt(best);
-}
-
-// 시설물 하나를 대표하는 점들(점이면 그 점, 선/면이면 처음·끝·가운데 몇 개)
-function samplePoints(geom) {
-    if (!geom || !geom.coordinates) return [];
-    let coords = geom.coordinates;
-    switch (geom.type) {
-        case 'Point': return [coords];
-        case 'MultiPoint': return coords.slice(0, 3);
-        case 'Polygon': coords = coords[0] || []; break;
-        case 'MultiPolygon': coords = (coords[0] && coords[0][0]) || []; break;
-        case 'MultiLineString': coords = coords.flat(); break;
-        default: break;
-    }
-    if (!Array.isArray(coords) || !coords.length || typeof coords[0][0] !== 'number') return [];
-    if (coords.length <= 5) return coords;
-    const out = [];
-    for (let i = 0; i < 5; i++) out.push(coords[Math.round((i * (coords.length - 1)) / 4)]);
-    return out;
-}
-
 async function checkOffRoute(user, thresholdM, onProgress) {
     const params = [];
     const { rows: sections } = await pool.query(
@@ -234,6 +169,91 @@ async function checkIds(user) {
     return { crossTable: { total: dup.rows.length, items: crossTable, capped: dup.rows.length > MAX_ITEMS }, mismatch: { total: mismatchTotal, items: mismatch } };
 }
 
+// ---------- 4) 구간 연장·500m 구간 일관성 ----------
+// 값 하나하나는 정상으로 보여 위의 점검에 안 걸리지만 서로 어긋나는 경우를 찾는다.
+//   · 지도 선의 길이 ≠ 연장 속성 (선 또는 연장이 틀렸거나, 같은 노선 두 구간의 선이 서로 바뀐 경우)
+//   · 시설물 위치(시점에서 km)가 구간 연장을 넘는 경우
+//   · 500m 구간선의 끝(km)이 연장과 다른 경우
+const LEN_TOLERANCE = 0.05;
+const LEN_MIN_DIFF_M = 10;
+const lenOff = (geo, attr) => Math.abs(geo - attr) > LEN_MIN_DIFF_M && Math.abs(geo - attr) / attr > LEN_TOLERANCE;
+const lenNear = (a, b) => b > 0 && (Math.abs(a - b) <= LEN_MIN_DIFF_M || Math.abs(a - b) / b <= LEN_TOLERANCE);
+
+async function checkSectionConsistency(user) {
+    const params = [];
+    const { rows } = await pool.query(
+        `SELECT rdid, sigungu_code, road_rank_code, route_no, route_name, sect, length_m, geom
+         FROM road_sections WHERE true${scope(user, params)} ORDER BY road_rank_code, route_no, sect`, params
+    );
+    const secs = rows.map((r) => ({
+        rdid: r.rdid, sg: r.sigungu_code || '', rank: r.road_rank_code, routeNo: r.route_no || '', routeName: r.route_name || '', sect: r.sect || '',
+        attr: r.length_m == null ? null : Number(r.length_m), geo: geomLengthM(r.geom),
+    }));
+    const label = (x) => `${x.routeName || ''} ${x.routeNo}-${x.sect}`.trim();
+    const withBoth = secs.filter((x) => x.attr > 0 && x.geo !== null);
+    withBoth.forEach((x) => { x.bad = lenOff(x.geo, x.attr); });
+
+    const swaps = []; const swapped = new Set();
+    for (let i = 0; i < withBoth.length; i++) {
+        for (let j = i + 1; j < withBoth.length; j++) {
+            const A = withBoth[i]; const B = withBoth[j];
+            if (!A.bad || !B.bad || A.sg !== B.sg || A.rank !== B.rank || A.routeNo !== B.routeNo) continue;
+            if (lenNear(A.geo, B.attr) && lenNear(B.geo, A.attr)) { swaps.push({ a: A, b: B }); swapped.add(A); swapped.add(B); }
+        }
+    }
+    const lengthItems = [];
+    for (const x of withBoth) if (x.bad && !swapped.has(x)) lengthItems.push({ rdid: x.rdid, label: label(x), attrM: Math.round(x.attr), geoM: Math.round(x.geo), reason: `지도 선 ${Math.round(x.geo).toLocaleString()}m ≠ 연장 ${Math.round(x.attr).toLocaleString()}m (${Math.round((Math.abs(x.geo - x.attr) / x.attr) * 100)}% 차이)` });
+    const swapItems = swaps.map(({ a, b }) => ({
+        rdid: a.rdid, label: `${label(a)} ↔ ${label(b)}`,
+        reason: `${a.sect}구간: 연장 ${Math.round(a.attr).toLocaleString()}m인데 선 ${Math.round(a.geo).toLocaleString()}m / ${b.sect}구간: 연장 ${Math.round(b.attr).toLocaleString()}m인데 선 ${Math.round(b.geo).toLocaleString()}m — 선을 맞바꾸면 둘 다 맞습니다`,
+    }));
+
+    // 시설물 위치(sect_st, km)가 구간 연장을 넘는 경우 — 서로 바뀐 구간은 위 항목이 설명하므로 뺀다
+    const bySect = new Map(secs.map((x) => [`${x.sg}|${x.rank}|${x.routeNo}|${x.sect}`, x]));
+    const beyond = [];
+    for (const l of LAYERS) {
+        if (OFF_ROUTE_SKIP.has(l.table)) continue;
+        let q;
+        try {
+            const p = [];
+            q = await pool.query(
+                `SELECT DISTINCT ON (road_rank, road_no, sect, sigungu_code) road_rank, road_no, sect, sigungu_code, ${l.pkColumn} AS pk, sect_st
+                   FROM ${l.table} WHERE sect_st IS NOT NULL AND sect_st > 0${scope(user, p)}
+                  ORDER BY road_rank, road_no, sect, sigungu_code, sect_st DESC`, p
+            );
+        } catch (e) { continue; } // sect_st 칸이 없는 표
+        for (const r of q.rows) {
+            const sec = bySect.get(`${r.sigungu_code || ''}|${r.road_rank}|${r.road_no}|${r.sect}`) || bySect.get(`|${r.road_rank}|${r.road_no}|${r.sect}`);
+            if (!sec || !(sec.attr > 0) || swapped.has(sec)) continue;
+            if (Number(r.sect_st) * 1000 > sec.attr * 1.1 + 100) {
+                beyond.push({ table: l.table, kind: KIND.get(l.table) || l.table, rdid: r.pk, label: label(sec), reason: `연장 ${Math.round(sec.attr).toLocaleString()}m인데 위치가 시점에서 ${Number(r.sect_st)}km` });
+            }
+        }
+    }
+
+    // 500m 구간선의 끝(km)이 연장과 다른 경우
+    const sp = [];
+    const sectors = await pool.query(
+        `SELECT road_rank_code, road_no, sect, sigungu_code, MAX(sect_ed) AS max_ed, COUNT(*)::int AS n
+           FROM road_sectors WHERE true${scope(user, sp)} GROUP BY 1,2,3,4`, sp
+    );
+    const sectorItems = [];
+    for (const r of sectors.rows) {
+        const sec = bySect.get(`${r.sigungu_code || ''}|${r.road_rank_code}|${r.road_no}|${r.sect}`);
+        if (!sec || !(sec.attr > 0) || r.max_ed == null) continue;
+        const endM = Number(r.max_ed) * 1000;
+        if (Math.abs(endM - sec.attr) > Math.max(LEN_MIN_DIFF_M * 5, sec.attr * LEN_TOLERANCE)) {
+            sectorItems.push({ rdid: sec.rdid, label: label(sec), reason: `500m 구간선 ${r.n}개는 ${Number(r.max_ed)}km까지인데 연장은 ${(sec.attr / 1000).toFixed(3)}km` });
+        }
+    }
+    return {
+        checked: withBoth.length,
+        length: { total: lengthItems.length + swapItems.length, items: [...swapItems.map((x) => ({ ...x, swap: true })), ...lengthItems].slice(0, MAX_ITEMS) },
+        beyond: { total: beyond.length, items: beyond.slice(0, MAX_ITEMS) },
+        sectors: { total: sectorItems.length, items: sectorItems.slice(0, MAX_ITEMS) },
+    };
+}
+
 async function runChecks({ user, thresholdM, onProgress }) {
     const startedAt = Date.now();
     if (onProgress) onProgress('중복 노선 점검', 0, 3);
@@ -241,7 +261,8 @@ async function runChecks({ user, thresholdM, onProgress }) {
     if (onProgress) onProgress('시설물 ID 점검', 1, 3);
     const ids = await checkIds(user);
     const offRoute = await checkOffRoute(user, thresholdM, onProgress);
-    return { generatedAt: new Date().toISOString(), elapsedMs: Date.now() - startedAt, duplicateRoutes, offRoute, ids };
+    const consistency = await checkSectionConsistency(user);
+    return { generatedAt: new Date().toISOString(), elapsedMs: Date.now() - startedAt, duplicateRoutes, offRoute, ids, consistency };
 }
 
-module.exports = { runChecks, checkDuplicateRoutes, checkOffRoute, checkIds, KIND };
+module.exports = { runChecks, checkDuplicateRoutes, checkOffRoute, checkIds, checkSectionConsistency, KIND };

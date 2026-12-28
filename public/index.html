@@ -434,7 +434,7 @@
                 <div class="search-empty-hint">
                     <i class="fa-solid fa-magnifying-glass-location"></i>
                     <div>노선명, 주소, 시설물로 검색하세요.</div>
-                    <div class="search-empty-examples">예: 8호선 · ○○로 12 · ○○읍 ○○리 123-4<br>시설물: R23150758950000800120260003(ID) · 표지 12 · 가로등 3 · ○○교</div>
+                    <div class="search-empty-examples">예: 8호선 · ○○로 12 · ○○읍 ○○리 123-4 · 장어선 2.3km(노선+km 위치)<br>시설물: R23150758950000800120260003(ID) · 표지 12 · 가로등 3 · ○○교</div>
                 </div>
             </div>
             <div id="search-results-pager"></div>
@@ -851,6 +851,7 @@
                 <label>처리기한<input type="date" id="im-due-date"></label>
                 <label>등록일<input type="text" id="im-created-at" readonly></label>
             </div>
+            <label class="field-full" id="im-note-row">처리 메모(선택)<input type="text" id="im-note" maxlength="200" placeholder="처리현황·담당자를 바꾼 이유 등 — 처리 이력에 함께 남습니다"></label>
             <label class="field-full">제목<input type="text" id="im-title" placeholder="제목을 입력하세요"></label>
             <label class="field-full">업무내용<textarea id="im-content" rows="4"></textarea></label>
             <div id="issue-dropzone">
@@ -859,6 +860,7 @@
                 <input type="file" id="issue-file-input" style="display:none;">
             </div>
             <div id="issue-file-list"></div>
+            <div id="issue-history" hidden></div>
             <div id="issue-modal-status"></div>
         </div>
         <div id="issue-modal-footer">

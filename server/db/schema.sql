@@ -215,6 +215,19 @@ CREATE TABLE IF NOT EXISTS road_issues (
 -- routes/roadIssues.js 가 서버를 켤 때 같은 문장을 한 번 실행해 두므로 따로 적용하지 않아도 된다.
 ALTER TABLE road_issues ADD COLUMN IF NOT EXISTS assignee VARCHAR(50);
 ALTER TABLE road_issues ADD COLUMN IF NOT EXISTS due_date DATE;
+-- 처리 단계 기록: 처리현황·담당자·처리기한이 바뀔 때마다 한 줄(누가·언제·무엇을). routes/roadIssues.js 도 처음 쓸 때 같은 표를 만든다.
+CREATE TABLE IF NOT EXISTS road_issue_history (
+    id SERIAL PRIMARY KEY,
+    issue_id INTEGER NOT NULL REFERENCES road_issues(id) ON DELETE CASCADE,
+    changed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    user_id INTEGER,
+    username VARCHAR(50),
+    kind VARCHAR(10) NOT NULL,
+    from_value TEXT,
+    to_value TEXT,
+    note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_road_issue_history_issue ON road_issue_history(issue_id, changed_at);
 CREATE INDEX IF NOT EXISTS idx_road_issues_category ON road_issues(category);
 CREATE INDEX IF NOT EXISTS idx_road_issues_sigungu ON road_issues(sigungu_code);
 

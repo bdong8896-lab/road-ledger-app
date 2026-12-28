@@ -21,6 +21,7 @@ const { searchFacilities } = require('../lib/facilitySearch');
 const { facilityFilesDir, deletedFacilityDir } = require('../lib/uploadPaths');
 const { getThumbPath, IMAGE_RE } = require('../lib/thumbnail');
 const { decodeCode } = require('../lib/govCodebook');
+const { geomLengthM, pointAtDistance } = require('../lib/routeGeom');
 
 const router = express.Router();
 
@@ -707,6 +708,47 @@ router.get('/facility-search', async (req, res) => {
 // 노선 검색(검색보기 탭 '노선' 카테고리) — 예전엔 VWorld 전국 도로망도(LT_L_MOCTLINK)를
 // 정확일치로만 검색했는데, 실제로 등록/일괄등록된 우리 시스템의 노선명을 부분검색하는
 // 방식으로 바꿨다. '/:rdid'보다 먼저 등록해야 한다.
+// 노선 + km로 위치 찾기 — "장어선 2.3km" 처럼 구간 시점에서 그만큼 간 지점을 지도 선 위에서 계산해 돌려준다.
+// 노선 이름(일부)·노선번호로 구간을 찾고, 연장보다 먼 km는 "연장 밖"으로 알려 준다. 구간(sect)을 주면 그 구간만 본다.
+router.get('/km-position', async (req, res) => {
+    const q = String(req.query.q || '').trim().slice(0, 50);
+    const km = Number(req.query.km);
+    const sect = /^\d{1,3}$/.test(String(req.query.sect || '')) ? String(req.query.sect).padStart(3, '0') : null;
+    if (!q || !Number.isFinite(km) || km < 0 || km > 1000) return res.json({ items: [] });
+    const digits = /^\d{1,4}$/.test(q) ? q.padStart(4, '0') : null;
+    const userSigungu = req.session.user.sigunguCode;
+    const params = [`%${q}%`, digits];
+    let sectSql = '';
+    if (sect) { params.push(sect); sectSql = ` AND sect = $${params.length}`; }
+    const { rows } = await pool.query(
+        `SELECT rdid, road_rank_name, route_no, route_name, sect, length_m, geom, sigungu_code
+           FROM road_sections
+          WHERE (route_name ILIKE $1 OR ($2::text IS NOT NULL AND route_no = $2))${sectSql}
+          ORDER BY road_rank_code, route_no NULLS LAST, sect NULLS LAST LIMIT 40`, params
+    );
+    const items = [];
+    for (const r of rows) {
+        if (outsideJurisdiction(userSigungu, r.sigungu_code)) continue;
+        let g = r.geom;
+        if (typeof g === 'string') { try { g = JSON.parse(g); } catch (e) { g = null; } }
+        const attr = r.length_m == null ? null : Number(r.length_m);
+        const geo = geomLengthM(g);
+        const base = { rdid: r.rdid, rank: r.road_rank_name, routeNo: r.route_no, routeName: r.route_name, sect: r.sect, lengthM: attr };
+        if (geo === null) { items.push({ ...base, status: 'no-geom' }); continue; }
+        // 지도 선 길이가 연장과 거의 같으면(5% 안) 연장 기준 km를 선 길이로 환산해 위치를 잡는다. 다르면 선 길이를 그대로 쓴다.
+        const ratio = attr > 0 && Math.abs(geo - attr) / attr <= 0.05 ? geo / attr : 1;
+        const total = attr > 0 ? attr : geo;
+        if (km * 1000 > total * 1.005) { items.push({ ...base, status: 'beyond' }); continue; }
+        const pt = pointAtDistance(g, Math.min(geo, km * 1000 * ratio));
+        if (!pt) { items.push({ ...base, status: 'no-geom' }); continue; }
+        const st = Math.floor(km * 2) / 2;
+        items.push({ ...base, status: 'ok', km, lon: pt.lon, lat: pt.lat, sectorFrom: st, sectorTo: st + 0.5 });
+    }
+    // 위치를 잡은 구간을 먼저
+    items.sort((a, b) => (a.status === 'ok' ? 0 : 1) - (b.status === 'ok' ? 0 : 1));
+    res.json({ items: items.slice(0, 12) });
+});
+
 router.get('/search', async (req, res) => {
     const q = (req.query.q || '').trim();
     const page = Math.max(1, parseInt(req.query.page, 10) || 1);
