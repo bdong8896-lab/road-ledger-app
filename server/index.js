@@ -138,6 +138,19 @@ app.use('/api', (req, res, next) => {
     next();
 });
 
+// 사용자 매뉴얼(PDF) — 지도 화면 하단의 "매뉴얼" 버튼이 새 탭으로 연다. 로그인한 사용자에게만 준다(화면 파일처럼 공개하지 않는다).
+// 파일은 server/assets/manual.pdf — 서버 폴더째 배포되는 모든 패키지(포터블·USB 키트)에 같이 들어간다. 매뉴얼을 바꾸면 이 파일을 교체한다.
+// sendFile 이 Range 요청을 처리하므로 큰 PDF도 브라우저가 필요한 쪽부터 받아 바로 보여 준다.
+const MANUAL_PDF = path.join(__dirname, 'assets', 'manual.pdf');
+app.get('/api/manual', requireAuth, (req, res) => {
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent('도로대장시스템_사용자매뉴얼.pdf')}`);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.sendFile(MANUAL_PDF, (err) => {
+        if (err && !res.headersSent) res.status(err.code === 'ENOENT' ? 404 : 500).json({ error: err.code === 'ENOENT' ? '매뉴얼 파일을 찾을 수 없습니다.' : '매뉴얼을 열지 못했습니다.' });
+    });
+});
+
 app.use('/api/auth', authRoutes);
 app.use('/api/vworld', requireAuth, vworldProxyRoutes);
 app.use('/api/cctv', requireAuth, cctvRoutes);

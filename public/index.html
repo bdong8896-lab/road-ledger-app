@@ -216,6 +216,7 @@
                         <button id="measure-clear-btn" title="측정 지우기"><i class="fa-solid fa-eraser"></i></button>
                     </div>
                 </div>
+                <a id="manual-link" href="/api/manual" target="_blank" rel="noopener" title="사용자 매뉴얼을 새 탭에서 엽니다"><i class="fa-solid fa-book"></i><span>매뉴얼</span></a>
             </div>
             <div id="issue-editroute-bar" style="display:none;">
                 <span id="issue-editroute-hint">지도에서 정점을 드래그해 경로를 수정하세요</span>
@@ -353,6 +354,7 @@
                     <i class="fa-solid fa-chevron-down layer-panel-caret"></i>
                 </div>
                 <div id="layer-panel-body">
+                    <label class="layer-toggle-row"><input type="checkbox" id="layer-sections" checked><span class="layer-toggle-swatch" style="--swatch-color:#2e8bff;"></span> 도로대장 구간</label>
                     <label class="layer-toggle-row"><input type="checkbox" id="layer-cadastral"><i class="fa-solid fa-vector-square layer-toggle-icon"></i> 지적선</label>
                     <div class="layer-toggle-group">
                         <div class="layer-toggle-row-main">

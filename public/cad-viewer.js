@@ -183,7 +183,16 @@ let currentRouteFacilityCounts = {};
 let currentRouteSectors = [];
 let currentRouteSectorCounts = {};
 
+// 시설물 개수·500m 조각은 구간을 고른 뒤에 따로 받아 온다. 받기 전이거나 받지 못했을 때 "0개(없음)"로 보이지 않도록,
+// 두 조회가 모두 끝나 값을 믿을 수 있을 때만 true 로 둔다 — 지도 위 시설물 안내창(script.js)이 이 값을 본다.
+let routeFacilityCountsReady = false;
+let routeSectorsReady = false;
+function isRouteFacilityInfoReady() { return routeFacilityCountsReady && routeSectorsReady; }
+let routeSectorsSeq = 0;
+
 async function loadRouteSectors(section) {
+    const seq = ++routeSectorsSeq;
+    routeSectorsReady = false;
     currentRouteSectors = [];
     currentRouteSectorCounts = {};
     try {
@@ -195,9 +204,11 @@ async function loadRouteSectors(section) {
             fetch('/api/sections/sectors?' + params.toString()).then((r) => r.json()),
             fetch('/api/sections/facility-counts-by-sector?' + params.toString()).then((r) => r.json()),
         ]);
+        if (seq !== routeSectorsSeq) return; // 그 사이 다른 구간을 골랐다 — 늦게 온 응답이 덮어쓰지 않게 한다
         currentRouteSectors = sectorsData.sectors || [];
         currentRouteSectorCounts = countsData.buckets || {};
     } catch (e) { /* 500m 구간 데이터가 없는 노선은 예전처럼 구간 전체 합계로 동작 */ }
+    if (seq === routeSectorsSeq) routeSectorsReady = true;
 }
 
 // 참고 화면과 동일한 부속시설 목록. 실제 시설 개수를 집계하는 데이터 소스가
@@ -809,24 +820,36 @@ function openRouteFileInViewer(file) {
     }
 }
 
+let routeFacilityCountsSeq = 0;
 async function loadRouteFacilityCounts(section) {
+    const seq = ++routeFacilityCountsSeq;
+    routeFacilityCountsReady = false;
     const filesEl = document.getElementById('route-facility-files');
     if (filesEl) filesEl.style.display = 'none';
-    // 조회 중에도 항목 틀은 유지하고, 응답이 오면 값만 갱신한다
-    let counts = {};
+    // 받는 동안 이전 구간의 값이나 0개 목록이 남아 "없는 것"처럼 보이지 않게, 값이 올 때까지는 안내 문구를 둔다
+    const treeEl = document.getElementById('route-facility-tree');
+    if (treeEl) treeEl.innerHTML = '<div class="tree-empty">시설물 정보를 불러오는 중입니다…</div>';
+    let counts = null;
     try {
         const params = new URLSearchParams({
             road_rank_name: section.road_rank_name || section.road_grade || '',
             route_no: section.route_no || '', sect: section.sect || '',
         });
-        const data = await fetch('/api/sections/facility-counts?' + params.toString()).then((r) => r.json());
-        counts = data.counts || {};
-    } catch (e) { /* 조회 실패 시 0으로 표시 */ }
+        const res = await fetch('/api/sections/facility-counts?' + params.toString());
+        const data = res.ok ? await res.json() : null;
+        if (data && data.counts) counts = data.counts;
+    } catch (e) { /* 아래에서 불러오지 못했다고 안내한다 */ }
+    if (seq !== routeFacilityCountsSeq) return; // 그 사이 다른 구간을 골랐다
 
-    currentRouteFacilityCounts = counts;
+    currentRouteFacilityCounts = counts || {};
+    routeFacilityCountsReady = !!counts;
 
     // index.html: 오른쪽 사이드바 데이터보기 탭의 그룹 트리로 표시(주요시설물/부대시설).
     // cad-popup.html은 이 패널 자체가 없어(script.js 미로드) typeof 체크로 건너뛴다.
+    if (!counts) {
+        if (treeEl) treeEl.innerHTML = '<div class="tree-empty">시설물 정보를 불러오지 못했습니다. 구간을 다시 선택해 주세요.</div>';
+        return;
+    }
     if (typeof renderRouteFacilityTree === 'function') renderRouteFacilityTree(counts);
 }
 
@@ -927,6 +950,13 @@ function highlightFacilityFeature(feature) {
     facilityJumpLayer.getSource().clear();
     facilityJumpLayer.getSource().addFeature(feature);
     startFacilityJumpBlink();
+}
+
+// 시설물 위치 강조를 바로 지운다(지도의 빈 곳을 눌렀을 때 — script.js의 clearMapHighlights).
+function clearFacilityHighlight() {
+    if (facilityJumpBlinkTimer) { clearInterval(facilityJumpBlinkTimer); facilityJumpBlinkTimer = null; }
+    facilityJumpLayer.getSource().clear();
+    facilityJumpLayer.setOpacity(1);
 }
 
 // 완전히 켜짐/꺼짐을 반복하는 깜빡임(반투명이 아니라 진짜 점멸) — 3초 뒤에는

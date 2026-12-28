@@ -325,6 +325,7 @@ let sectionFacilityLayer;
 // (노선/구간 전체 강조)와 별개 레이어. selectedSector는 { sect, sect_st, sect_ed }.
 let sectorHighlightLayer;
 let selectedSector = null;
+let registeredSectionsLayer; // 등록된 도로대장 구간 전체(가는 파란 선) — 지도에서 눌러 구간을 고르는 용도
 let facilityJumpLayer; // 부속시설 첨부파일을 클릭해 위치로 이동할 때 잠깐 강조하는 전용 레이어
 let measureLayer, measureDrawInteraction;
 let measureTooltips = []; // 완료된 측정마다 지도 위에 남는 라벨(오버레이) 목록 — "지우기" 전까지 유지
@@ -646,6 +647,16 @@ function initMap() {
         zIndex: 150,
     });
 
+    // 등록된 도로대장 구간 전체를 가는 선으로 항상 깔아 둔다 — 지도에서 구간을 눌러 바로 고르는 용도(onMapClick).
+    // 선택한 구간은 위의 routeHighlightLayer(노란 강조선)가 덮어 그린다. 목록은 loadRegisteredSectionsLayer()가 채운다.
+    registeredSectionsLayer = new ol.layer.Vector({
+        source: new ol.source.Vector(),
+        style: new ol.style.Style({
+            stroke: new ol.style.Stroke({ color: '#2e8bff', width: 3 }),
+        }),
+        zIndex: 140,
+    });
+
     sectorHighlightLayer = new ol.layer.Vector({
         source: new ol.source.Vector(),
         style: new ol.style.Style({
@@ -810,7 +821,7 @@ function initMap() {
 
     map = new ol.Map({
         target: 'map',
-        layers: [base, satellite, kakaoBase, kakaoSat, kakaoSatLabels, cadastralEditLayer, wfsLayer, zoningAreaLayer, buildingLayer, siggLayer, emdLayer, myRegionEmdLayer, riLayer, roadNetLayer, roadCenterlineLayer, cctvLayer, clickHighlightLayer, routeHighlightLayer, sectorHighlightLayer, sectionFacilityLayer, facilityJumpLayer, measureLayer, roadviewGuideLayer, issueVectorLayer],
+        layers: [base, satellite, kakaoBase, kakaoSat, kakaoSatLabels, cadastralEditLayer, wfsLayer, zoningAreaLayer, buildingLayer, siggLayer, emdLayer, myRegionEmdLayer, riLayer, roadNetLayer, roadCenterlineLayer, cctvLayer, clickHighlightLayer, registeredSectionsLayer, routeHighlightLayer, sectorHighlightLayer, sectionFacilityLayer, facilityJumpLayer, measureLayer, roadviewGuideLayer, issueVectorLayer],
         view: new ol.View({ center: ol.proj.fromLonLat([127.5, 36.0]), zoom: 7, minZoom: 6, maxZoom: 21 }),
         // OpenLayers 기본 확대/축소 컨트롤(좌상단 흰 배경 +/- 버튼)은 이미 있는
         // 커스텀 좌측 툴바(#left-toolbar)와 중복이라 끈다.
@@ -1119,12 +1130,27 @@ async function onMapClick(evt) {
         { layerFilter: (layer) => layer === routeHighlightLayer, hitTolerance: 5 }
     );
     if (routeHitFeature) {
+        // 전체보기·도로 종류 보기처럼 여러 구간이 한꺼번에 강조돼 있을 때, 지금 고른 구간이 아닌 다른 구간을 누르면 그 구간을 고른다
+        const hitRdid = routeHitFeature.get('sectionRdid');
+        if (hitRdid && !isCurrentSectionRdid(hitRdid) && selectSectionFromMap(hitRdid)) return;
         const sector = nearestRouteSector(evt.coordinate);
         if (sector) {
             const same = selectedSector && selectedSector.sect === sector.sect && selectedSector.sect_st === sector.sect_st;
             same ? clearSectorSelection() : selectSector(sector);
             return;
         }
+    }
+
+    // 등록된 구간(파란 선) 클릭 → 그 구간을 고른다(도로대장 트리에서 구간을 누른 것과 같다).
+    // 이미 등록된 도로를 눌렀을 때 신규 구간 등록 폼이 뜨지 않도록 도로망도 클릭보다 먼저 본다.
+    if (registeredSectionsLayer.getVisible()) {
+        const sectionFeature = map.forEachFeatureAtPixel(
+            evt.pixel,
+            (feature) => feature,
+            { layerFilter: (layer) => layer === registeredSectionsLayer, hitTolerance: 5 }
+        );
+        const rdid = sectionFeature && sectionFeature.get('sectionRdid');
+        if (rdid && selectSectionFromMap(rdid)) return;
     }
 
     // 도로망도(LT_L_MOCTLINK) 선분 클릭 → 신규 구간 등록 폼 (도로 단위 입력의 시작점)
@@ -1165,11 +1191,74 @@ async function onMapClick(evt) {
         }
     }
 
-    // 지적선 레이어가 꺼져 있으면(투명) 클릭으로 지적을 선택하지 않는다.
-    if (!cadastralLineVisible) return;
+    // 지적선 레이어가 꺼져 있으면(투명) 클릭으로 지적을 선택하지 않는다 — 고를 것이 없는 클릭이므로 강조도 해제한다.
+    if (!cadastralLineVisible) { clearMapHighlights(); return; }
 
     const [lon, lat] = ol.proj.toLonLat(evt.coordinate);
-    await identifyParcel(lon, lat, evt.coordinate);
+    const identified = await identifyParcel(lon, lat, evt.coordinate);
+    // 필지가 없는 빈 곳(도로·하천·바다 등)을 눌렀으면 지도에 남아 있던 선택 강조를 모두 푼다.
+    // identifyParcel 은 "조회 결과 필지 없음"일 때만 'empty' 를 돌려준다(네트워크 오류 등은 그대로 둔다).
+    if (identified === 'empty') clearMapHighlights();
+}
+
+// ---------- 지도에서 구간 고르기 ----------
+// 트리(구간 정보)를 rdid로 찾을 수 있게 loadLedgerTree가 채운다.
+const sectionInfoByRdid = new Map();
+
+// 지금 고른 구간(또는 고른 노선 전체)에 이 구간이 들어 있는지
+function isCurrentSectionRdid(rdid) {
+    if (!currentRoute || !rdid) return false;
+    return currentRoute.rdid === rdid || (Array.isArray(currentRoute.rdids) && currentRoute.rdids.includes(rdid));
+}
+
+// 지도에서 구간을 눌렀을 때 — 트리의 구간 항목을 누른 것과 똑같이 처리한다(트리 선택 표시, 구간정보·지도 강조·시설물).
+function selectSectionFromMap(rdid) {
+    const info = sectionInfoByRdid.get(rdid);
+    if (!info) return false;
+    document.querySelectorAll('.tree-leaf.selected').forEach((el) => el.classList.remove('selected'));
+    const leaf = document.querySelector(`.tree-leaf[data-rdid="${CSS.escape(rdid)}"]`);
+    if (leaf) {
+        leaf.classList.add('selected');
+        for (let n = leaf.parentElement; n; n = n.parentElement) { if (n.classList && n.classList.contains('tree-node')) n.classList.add('open'); }
+        leaf.scrollIntoView({ block: 'nearest' });
+    }
+    selectSectionForLeftSidebar(info);
+    return true;
+}
+
+// 등록된 구간 전체의 선형을 받아 파란 선으로 깔아 둔다(관할 안의 구간만 서버가 준다). 트리를 다시 그릴 때마다 새로 받는다.
+let registeredSectionsSeq = 0;
+async function loadRegisteredSectionsLayer() {
+    const seq = ++registeredSectionsSeq;
+    try {
+        const res = await fetch('/api/sections/all-geoms');
+        if (!res.ok) return;
+        const { items } = await res.json();
+        if (seq !== registeredSectionsSeq) return;
+        const fmt = new ol.format.GeoJSON();
+        const features = (items || []).filter((it) => it.geom).map((it) => {
+            const f = fmt.readFeature({ type: 'Feature', geometry: it.geom, properties: {} }, { featureProjection: map.getView().getProjection() });
+            f.set('sectionRdid', it.rdid);
+            return f;
+        });
+        const source = registeredSectionsLayer.getSource();
+        source.clear();
+        source.addFeatures(features);
+    } catch (e) { /* 파란 선이 안 보일 뿐 — 트리에서 구간을 고르는 기능은 그대로 쓴다 */ }
+}
+
+// 지도의 선택 강조(필지·노선/구간 강조선·500m 구간·시설물 위치·사용자도로 선택)와 그에 딸린 팝업을 한꺼번에 푼다.
+// 지도에서 아무것도 고를 수 없는 빈 곳을 눌렀을 때 쓴다. 정보 탭의 내용(선택한 구간)은 그대로 두고 지도 위 강조만 지운다.
+function clearMapHighlights() {
+    if (measureDrawInteraction) return; // 거리·면적 재는 중의 클릭은 측정 점이므로 강조를 풀지 않는다
+    clickHighlightLayer.getSource().clear();
+    hideClickPopup();
+    hideBuildingPopup();
+    stopRouteHighlightBlink();
+    routeHighlightLayer.getSource().clear();
+    if (selectedSector) clearSectorSelection();
+    if (typeof clearFacilityHighlight === 'function') clearFacilityHighlight();
+    setSelectedIssueFeature(null);
 }
 
 async function identifyParcel(lon, lat, mapCoordinate) {
@@ -1181,7 +1270,9 @@ async function identifyParcel(lon, lat, mapCoordinate) {
     const feature = result?.response?.result?.featureCollection?.features?.[0];
     if (!feature) {
         hideClickPopup();
-        return false;
+        // 응답이 정상(status가 OK/NOT_FOUND)인데 필지가 없는 경우만 "빈 곳"으로 본다. 응답 자체가 이상하면(오류 등) false.
+        const st = result?.response?.status;
+        return (st === 'NOT_FOUND' || st === 'OK') ? 'empty' : false;
     }
 
     const props = feature.properties;
@@ -1432,7 +1523,17 @@ function initFacilityHoverPopup() {
             (f) => f,
             { layerFilter: (layer) => layer === routeHighlightLayer, hitTolerance: 5 }
         );
+        // 시설물 개수는 구간을 고른 뒤에야 받아 온다. 고르지 않았거나(처음 화면·다른 구간 위) 아직 받는 중이면
+        // 0개로 보여 "없는 것"처럼 읽히므로, 개수 대신 안내 문구를 보여 준다.
+        const showSelectHint = () => {
+            el.className = 'mode-single';
+            titleEl.textContent = '구간을 선택하면 시설물 정보가 표시됩니다';
+            el.style.display = 'block';
+            facilityHoverOverlay.setPosition(evt.coordinate);
+        };
         if (routeFeature) {
+            const hitRdid = routeFeature.get('sectionRdid');
+            if (!isRouteFacilityInfoReady() || !currentRoute || !isCurrentSectionRdid(hitRdid)) { showSelectHint(); return; }
             const sector = nearestRouteSector(evt.coordinate);
             el.className = 'mode-grid';
             const routeName = currentRoute ? (currentRoute.route_name || '') : '';
@@ -1454,6 +1555,14 @@ function initFacilityHoverPopup() {
             facilityHoverOverlay.setPosition(evt.coordinate);
             return;
         }
+
+        // 아직 고르지 않은 등록 구간(파란 선) 위 — 눌러서 고를 수 있다는 안내
+        const sectionHover = registeredSectionsLayer.getVisible() && map.forEachFeatureAtPixel(
+            evt.pixel,
+            (f) => f,
+            { layerFilter: (layer) => layer === registeredSectionsLayer, hitTolerance: 5 }
+        );
+        if (sectionHover) { showSelectHint(); return; }
 
         el.style.display = 'none';
     });
@@ -2897,6 +3006,7 @@ function initLayerPanel() {
         e.currentTarget.classList.toggle('active', on);
         e.currentTarget.setAttribute('aria-pressed', String(on));
     });
+    document.getElementById('layer-sections').addEventListener('change', (e) => { registeredSectionsLayer.setVisible(e.target.checked); });
     document.getElementById('layer-zoning').addEventListener('change', (e) => { zoningAreaLayer.setVisible(e.target.checked); });
     document.getElementById('layer-building').addEventListener('change', (e) => { buildingLayer.setVisible(e.target.checked); });
     document.getElementById('layer-roadcenterline').addEventListener('change', (e) => { roadCenterlineLayer.setVisible(e.target.checked); });
@@ -5791,6 +5901,8 @@ async function loadLedgerTree() {
     }
     const dataByGrade = new Map((tree || []).map((g) => [g.road_grade, g.routes]));
 
+    sectionInfoByRdid.clear();
+    loadRegisteredSectionsLayer(); // 지도에 깔아 둘 등록 구간 선도 같이 새로 받는다(기다리지 않는다)
     container.innerHTML = '';
     // 데이터가 없는 등급도 항상 목록에 보이도록, 실제 등록된 데이터와 무관하게
     // 국토부 표준 도로등급 9종 + 아직 코드/테이블 설계 전인 확장 목록(면도/리도/
@@ -5830,6 +5942,7 @@ async function loadLedgerTree() {
                     s_point: section.s_point, e_point: section.e_point, length_m: section.length_m,
                     bbox: section.bbox, // 구간 선형의 범위 — 누르는 즉시 지도를 옮기는 데 쓴다
                 };
+                if (section.rdid) sectionInfoByRdid.set(section.rdid, sectionInfo);
                 const leaf = buildTreeLeaf(leafLabel, sectionInfo);
                 leaf.addEventListener('click', () => {
                     document.querySelectorAll('.tree-leaf.selected').forEach((el) => el.classList.remove('selected'));
@@ -6049,7 +6162,7 @@ function setSectionFacilityGroupActive(section, groupName, active, toggleBtn) {
     if (toggleBtn) paintFacilityGroupToggle(toggleBtn, groupName, active);
     syncFacilityGroupToggle(key, groupName, active);
     // 시설물 탭의 개별 눈 아이콘들도 지금 상태로 다시 그린다.
-    if (typeof renderRouteFacilityTree === 'function') renderRouteFacilityTree(currentRouteFacilityCounts);
+    if (typeof renderRouteFacilityTree === 'function' && routeFacilityCountsReady) renderRouteFacilityTree(currentRouteFacilityCounts);
 }
 
 // count>0인 시설물 종류에는 이름표 옆에 지도 표시 on/off 눈 아이콘을 붙인다.
@@ -6220,6 +6333,7 @@ async function highlightSectionGeom(rdid, bbox) {
         { type: 'Feature', geometry: record.geom, properties: {} },
         { featureProjection: map.getView().getProjection() }
     );
+    feature.set('sectionRdid', rdid);
     routeHighlightLayer.getSource().addFeature(feature);
     const extent = feature.getGeometry().getExtent();
     if (!sameMapExtent(preFit, extent)) fitMapToExtent(extent, 18);
@@ -6266,6 +6380,7 @@ async function selectRouteGroup(grade, route) {
             { type: 'Feature', geometry: record.geom, properties: {} },
             { featureProjection: map.getView().getProjection() }
         );
+        feature.set('sectionRdid', record.rdid);
         routeHighlightLayer.getSource().addFeature(feature);
         const extent = feature.getGeometry().getExtent();
         combinedExtent = combinedExtent ? ol.extent.extend(combinedExtent, extent) : extent;
@@ -6355,12 +6470,13 @@ function drawRoutesOnMap(items, emptyMessage) {
     routeHighlightLayer.getSource().clear();
     const geojsonFormat = new ol.format.GeoJSON();
     let combinedExtent = null;
-    items.forEach(({ geom }) => {
+    items.forEach(({ geom, rdid }) => {
         if (!geom) return;
         const feature = geojsonFormat.readFeature(
             { type: 'Feature', geometry: geom, properties: {} },
             { featureProjection: map.getView().getProjection() }
         );
+        feature.set('sectionRdid', rdid);
         routeHighlightLayer.getSource().addFeature(feature);
         const extent = feature.getGeometry().getExtent();
         combinedExtent = combinedExtent ? ol.extent.extend(combinedExtent, extent) : extent;
@@ -7054,6 +7170,7 @@ function selectRouteGroupForLeftSidebar(grade, route) {
         road_rank_name: grade, road_grade: grade,
         route_no: route.route_no, route_name: route.route_name,
         sect: '', rdid: '', s_point: '', e_point: '',
+        rdids: (route.sections || []).map((s) => s.rdid).filter(Boolean), // 이 노선에 속한 구간들 — 지도 위 강조선이 이 노선 것인지 가리는 데 쓴다
     };
     refreshRouteFilePanel();
     loadRouteFacilityCounts(currentRoute);
