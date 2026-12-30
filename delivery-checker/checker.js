@@ -6,10 +6,13 @@ const os = require('os');
 const path = require('path');
 
 const { parseDelivery, krrisDefectRows, setTableColumnProvider, publicIntegrity } = require('../server/lib/bulkImportParse');
-const { parseSectorShpFiles } = require('../server/lib/bulkImportSectors');
+const { parseSectorShpFiles, makeSectorResolver } = require('../server/lib/bulkImportSectors');
 const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles, checkFileIntegrity } = require('../server/lib/bulkImportAttachments');
 const { detectRankNameHints } = require('../server/lib/bulkImportRank');
 const { parseDrawingFilename } = require('../server/lib/routeFileNaming');
+const { collectCandidates, buildDrawingPlan, mismatchMessage } = require('../server/lib/looseDrawingPlan');
+const { checkDelivery } = require('../server/lib/deliveryGeometryChecks');
+const { buildSectorLineLookup, suggestGroupsByGeometry } = require('../server/lib/looseDrawingGeom');
 const { openZip, extractZipStreaming, STREAM_ZIP_MIN_BYTES } = require('../server/lib/zipOpen');
 const { listLedgerSections, buildLedgerWorkbook } = require('../server/lib/ledgerFromDelivery');
 const snapshot = require('./schema-snapshot.json');
@@ -43,6 +46,13 @@ setTableColumnProvider(async (table) => {
 });
 
 const ATTACHMENT_EXTS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.bmp', '.pdf']);
+// 구조물도면·표지사진을 두는 구조물 레이어(2024 도로대장 작성지침 표 2.17): 교량, 입체교차로, 터널, 지하보도, 보도육교, 고가도로, 지하차도
+const STRUCTURE_LAYER_CODES = new Set(['A0070000', 'A0100000', 'A0110020', 'A9093353', 'A0063321', 'A0093351', 'A0093352']);
+// 납품 관행상 시설물마다 사진이 붙는 레이어 — 서버에 쌓인 사진 기록(gov_facility_files)에서 시설물 대비 사진이 80% 이상인 레이어.
+// 표지사진(23.표지)만 작성지침 §5.2.3이 정한 필수이고, 나머지는 지침이 요구하지는 않지만 업체가 늘 붙여 온 것이다.
+// 이 레이어에 시설물이 있는데 사진이 한 장도 없으면(한 레이어를 통째로 빠뜨린 경우) 경고한다.
+const PHOTO_USUAL_TABLES = ['gov_sign', 'gov_side', 'gov_street_light', 'gov_street_tree', 'gov_box_pipe', 'gov_defence', 'gov_speed_hump', 'gov_wall', 'gov_signal_lamp', 'gov_median_strip', 'gov_bridge', 'gov_pathway'];
+const PHOTO_USUAL_CODES = new Set(Object.entries(require('../server/lib/govLayerMap').GOV_LAYER_MAP).filter(([, v]) => PHOTO_USUAL_TABLES.includes(v.table)).map(([k]) => k));
 const LIST_LIMIT = 300; // 화면에 보여줄 목록 개수 상한(전체는 CSV)
 
 function csvCell(v) {
@@ -106,21 +116,65 @@ async function inspect(inputPath, onStep = () => {}) {
             else attUnmatched.push({ name: base, reason: ATTACHMENT_EXTS.has(ext) ? '같은 이름(ID)의 시설물이 이번 납품에 없음' : '지원하지 않는 파일 형식' });
         }
 
+        // 반대 방향 점검: 시설물(RDID)은 있는데 같은 이름의 사진·보고서가 없는 경우. 사진·보고서가 하나라도 들어 있는 납품에서만 본다
+        // (서버 폴더로 따로 올리는 납품은 파일이 없는 것이 정상). 사진이 한 장도 없는 레이어(측점·도로구역 등 사진을 두지 않는 종류)는
+        // 빠진 것으로 보지 않고, 사진을 둔 레이어에서 빠진 시설물과 구조물 레이어(교량·터널 등, 구조물도면·표지사진 대상)만 알린다.
+        const attachedKeys = new Set();
+        for (const f of attFiles) {
+            const b = path.basename(f); const e = path.extname(b).toLowerCase();
+            if (ATTACHMENT_EXTS.has(e)) attachedKeys.add(b.slice(0, b.length - e.length));
+        }
+        const missingByLayer = [];
+        const missingAll = [];
+        {
+            for (const l of parsed.layers) {
+                const ids = [...new Set(l.newRecords.map((rec) => rec.row[l.pkColumn]).filter(Boolean).map(String))];
+                if (!ids.length) continue;
+                const missing = ids.filter((id) => !attachedKeys.has(id));
+                const isStructure = STRUCTURE_LAYER_CODES.has(l.code) || PHOTO_USUAL_CODES.has(l.code);
+                const photoManaged = missing.length < ids.length; // 한 건이라도 사진이 있으면 사진을 두는 레이어
+                if (!missing.length || !(photoManaged || isStructure)) continue;
+                missingByLayer.push({ code: l.code, name: l.koreanName, total: ids.length, withFile: ids.length - missing.length, missing: missing.length, structure: isStructure, ids: missing.slice(0, 50) });
+                missing.forEach((id) => missingAll.push({ code: l.code, layer: l.koreanName, id }));
+            }
+        }
+
         onStep('도면 확인');
         const etcDrawingPaths = findDrawingFiles(dir);
         const etcDrawings = etcDrawingPaths.map((f) => path.basename(f));
-        const sectionKeys = new Set();
-        for (const r of parsed.sectionRecords) sectionKeys.add(`${Number(r.row.road_no)}|${String(r.row.sect).padStart(3, '0')}`);
-        const looseDrawings = findLooseDrawingFiles(dir).map((f) => {
-            const base = path.basename(f);
+        // 구간 도면(500_P/500_Y/500_U, CONT)을 어느 구간에 붙일지는 서버 일괄등록과 같은 계산(buildDrawingPlan)을 쓴다.
+        // 도면 파일명에는 구간이 2자리(01)뿐이라 001과 101(농어촌도로 중복 순번)을 구분하지 못한다 — 예전에는 "01"을 001로만 보고
+        // 101 구간의 도면을 "다른 노선"으로 잘못 알렸다. 구간번호 끝 두 자리로 후보를 찾고, 관리번호 폴더 안의 도면은 그 구간으로 확정한다.
+        const packageSections = parsed.sectionRecords.map((sr) => ({
+            routeNo: sr.row.road_no, sect: sr.row.sect, name: sr.row.road_name, root: sr.deliveryRoot,
+        }));
+        const drawingPlan = buildDrawingPlan({
+            extractDir: dir,
+            candidates: collectCandidates({ packageSections, dbSections: [], extractDir: dir }),
+            choices: {},
+        });
+        const folderMismatches = drawingPlan.mismatches;
+        const sectName = new Map(packageSections.map((s) => [`${Number(s.routeNo)}|${String(s.sect).padStart(3, '0')}`, s.name || '']));
+        const looseDrawings = drawingPlan.items.map((it) => {
+            const base = it.name;
             const p = parseDrawingFilename(base);
             if (!p) return { name: base, status: 'unrecognized', note: '파일명에서 노선·구간을 알 수 없음 — 도면 업로드에서 노선을 골라 올려야 합니다' };
-            const inPackage = sectionKeys.has(`${Number(p.routeNo)}|${p.sect}`);
-            return {
-                name: base, routeNo: p.routeNo, sect: p.sect, category: p.category,
-                status: inPackage ? 'in-package' : 'other-route',
-                note: inPackage ? '이번 납품의 노선' : '이번 납품에 없는 노선 — 서버에 이미 등록된 노선이어야 붙습니다',
-            };
+            const common = { name: base, routeNo: p.routeNo, category: p.category };
+            if (it.sectOverride) {
+                const nm = sectName.get(`${Number(p.routeNo)}|${it.sectOverride}`);
+                const moved = it.sectOverride !== p.sect;
+                return {
+                    ...common, sect: it.sectOverride, status: 'in-package',
+                    note: `이번 납품의 ${Number(p.routeNo)}-${it.sectOverride}${nm ? ' ' + nm : ''}${moved ? ` (파일명의 구간 ${p.sect.slice(-2)} → ${it.sectOverride})` : ''}`,
+                };
+            }
+            if (it.groupKey) {
+                return {
+                    ...common, sect: p.sect, status: 'ambiguous',
+                    note: '붙일 후보 구간이 둘 이상입니다 — 서버 일괄등록 확인 화면에서 구간을 고르거나, 도면을 관리번호 폴더 안에 넣어 올리세요',
+                };
+            }
+            return { ...common, sect: p.sect, status: 'other-route', note: '이번 납품에 없는 노선 — 서버에 이미 등록된 노선이어야 붙습니다' };
         });
 
         // 사진·보고서·도면 파일 자체가 온전한지(0바이트, 확장자와 내용 불일치, 끊긴 파일)
@@ -172,6 +226,87 @@ async function inspect(inputPath, onStep = () => {}) {
         if (parsed.krris.codesTotal) warns.push(`코드표에 없는 코드 값 ${parsed.krris.codesTotal}건 (V-1 — 등록은 되지만 원본 확인 필요)`);
         if (layers.some((l) => l.extraFields.length)) warns.push('DBF에 저장 스키마에 없는 필드가 있는 레이어가 있습니다(무시하고 저장됨)');
         if (attUnmatched.length) warns.push(`시설물과 연결되지 않는 사진/보고서 ${attUnmatched.length}건`);
+        if (missingAll.length) {
+            const top = missingByLayer.slice().sort((a, b) => b.missing - a.missing).slice(0, 5)
+                .map((m) => `${m.name} ${m.missing}/${m.total}건${m.withFile === 0 ? '(사진 없음)' : ''}`).join(', ');
+            warns.push(`사진·보고서가 연결되지 않은 시설물 ${missingAll.length}건 — ${top}${missingByLayer.length > 5 ? ' 외' : ''} (파일 이름이 시설물 ID와 같아야 연결됩니다)`);
+        }
+        folderMismatches.forEach((g) => warns.push(mismatchMessage(g)));
+        // 500m 구간 SHP가 이번 납품의 어느 구간에 붙는지 — 서버 일괄등록과 같은 규칙(makeSectorResolver). 붙지 못한 조각은 등록되지 않아
+        // 지도에서 그 구간의 500m 도면을 맞출 기준선이 없어진다(도면이 엉뚱한 위치에 겹쳐 보인다).
+        const rootGroups = new Map();
+        for (const sr of parsed.sectionRecords) {
+            if (!sr.deliveryRoot) continue;
+            if (!rootGroups.has(sr.deliveryRoot)) rootGroups.set(sr.deliveryRoot, []);
+            rootGroups.get(sr.deliveryRoot).push(sr);
+        }
+        const resolveSector = makeSectorResolver([...rootGroups].map(([root, sections]) => ({ root, sections })), dir);
+        const sectorKeys = new Set(parsed.sectionRecords.map((sr) => `${sr.row.road_no}|${String(sr.row.sect).padStart(3, '0')}`));
+        // 500m 구간 SHP를 읽다가 건너뛴 레코드(SECT 빈값, 지오메트리 없음, 좌표계 문제 등)도 경고로 올린다 — 예전에는 SHP 카드에만 보여 판정에 안 잡혔다.
+        {
+            const groups = new Map();
+            for (const w of sectors.warnings) {
+                const key = w.replace(/\d+번 레코드/, 'N번 레코드');
+                const g = groups.get(key) || { n: 0 };
+                g.n++; groups.set(key, g);
+            }
+            for (const [key, g] of [...groups].slice(0, 5)) {
+                if (!/건너뜁니다/.test(key)) continue;
+                warns.push(g.n > 1 ? `500m 구간 SHP ${key.replace('N번 레코드:', `레코드 ${g.n}건:`)}` : `500m 구간 SHP ${key.replace('N번 레코드', '레코드')}`);
+            }
+        }
+        const sectorUnlinked = sectors.records.filter((rec) => {
+            const t = resolveSector(rec);
+            return !sectorKeys.has(`${t.roadNo}|${t.sect}`);
+        });
+        if (sectorUnlinked.length) {
+            const names = [...new Set(sectorUnlinked.map((r) => `${r.shpName} (노선 ${r.roadNo}, 구간 ${r.sectRaw})`))].slice(0, 5);
+            warns.push(`500m 구간 SHP ${sectorUnlinked.length}건이 이번 납품의 어느 구간과도 연결되지 않습니다 — 서버에 이미 있는 구간이 아니면 등록되지 않고 도면 위치 맞춤 기준선이 없어집니다: ${names.join(', ')}`);
+        }
+        // ---- 위치·완전성 점검(lib/deliveryGeometryChecks.js) ----
+        onStep('구간·도면 위치 확인');
+        const sectionsForCheck = parsed.sectionRecords.map((sr) => ({
+            routeNo: sr.row.road_no, sect: String(sr.row.sect).padStart(3, '0'), name: sr.row.road_name || '', lengthM: Number(sr.row.lenth) || 0, geom: sr.geom,
+        }));
+        const sectorsForCheck = sectors.records.map((rec) => { const t = resolveSector(rec); return { routeNo: t.roadNo, sect: t.sect, sectSt: rec.sectSt, sectEd: rec.sectEd, sectLen: rec.sectLen, geom: rec.geom }; })
+            .filter((r) => sectorKeys.has(`${r.routeNo}|${r.sect}`));
+        // 붙일 구간이 둘 이상인 도면은 도면 안 도로 중심선을 후보 구간의 500m 선에 겹쳐 보고 맞는 구간을 고른다(서버 일괄등록 확인 화면과 같은 판정).
+        let geomResolved = 0;
+        if (drawingPlan.groups.some((g) => !g.suggested) && sectorsForCheck.length) {
+            const lineOf = buildSectorLineLookup([], sectorsForCheck.map((r) => ({ roadNo: r.routeNo, sect: r.sect, sectSt: r.sectSt, geom: r.geom })));
+            suggestGroupsByGeometry(drawingPlan.groups, lineOf);
+            drawingPlan.items.forEach((it, i) => {
+                if (!it.groupKey) return;
+                const g = drawingPlan.groups.find((x) => x.key === it.groupKey);
+                if (!g || !g.suggested || g.suggestedBy !== 'geometry') return;
+                const ld = looseDrawings[i];
+                const nm = sectName.get(`${Number(ld.routeNo)}|${g.suggested}`);
+                it.sectOverride = g.suggested; delete it.skip; delete it.reason;
+                looseDrawings[i] = { ...ld, sect: g.suggested, status: 'in-package', note: `이번 납품의 ${Number(ld.routeNo)}-${g.suggested}${nm ? ' ' + nm : ''} (도면 위치로 확인)` };
+                geomResolved++;
+            });
+        }
+        const ambiguous = looseDrawings.filter((d) => d.status === 'ambiguous').length;
+        if (ambiguous) warns.push(`붙일 구간이 둘 이상이고 도면 위치로도 가려내지 못해 서버 일괄등록 확인 화면에서 구간을 골라야 하는 구간 도면 ${ambiguous}건`);
+        const drawingsForCheck = [];
+        drawingPlan.items.forEach((it, i) => {
+            const ld = looseDrawings[i];
+            if (it.sectOverride && ld.routeNo && !it.skip) drawingsForCheck.push({ path: it.path, name: it.name, routeNo: ld.routeNo, sect: it.sectOverride });
+        });
+        const geo = checkDelivery({ sections: sectionsForCheck, sectors: sectorsForCheck, drawings: drawingsForCheck });
+        geo.sectionLine.forEach((x) => warns.push(x.message));
+        const posBySection = new Map();
+        for (const x of geo.sectorPosition) { if (!posBySection.has(x.section)) posBySection.set(x.section, []); posBySection.get(x.section).push(x.message); }
+        for (const msgs of posBySection.values()) { msgs.slice(0, 3).forEach((m) => warns.push(m)); if (msgs.length > 3) warns.push(`${msgs[0].split(':')[0]}: 같은 구간에서 ${msgs.length - 3}건이 더 있습니다(결과 화면 목록 참고).`); }
+        geo.completeness.slice(0, 20).forEach((x) => warns.push(x.message));
+        if (geo.completeness.length > 20) warns.push(`그 밖에 구간·도면 완전성 점검에서 ${geo.completeness.length - 20}건이 더 있습니다(결과 화면 목록 참고).`);
+        const fit = geo.drawingFit;
+        const fitPos = fit.bad.filter((b) => b.kind !== 'scale');
+        const fitScale = fit.bad.filter((b) => b.kind === 'scale');
+        if (fitPos.length) warns.push(`구간의 500m 선과 위치가 맞지 않는 500m 도면 ${fitPos.length}건 (예: ${fitPos.slice(0, 3).map((b) => `${b.name} → ${b.section}`).join(', ')})`);
+        if (fitScale.length) warns.push(`500m 선과 모양은 맞지만 도면 크기가 달라 지도 겹쳐 보기 맞춤 한도(±5%)를 넘는 500m 도면 ${fitScale.length}건 (예: ${fitScale.slice(0, 3).map((b) => `${b.name} ${b.section} 배율 ${b.scale}`).join(', ')})`);
+        if (fit.elsewhere.length) warns.push(`붙은 구간이 아니라 같은 노선의 다른 구간 위치에 맞는 500m 도면 ${fit.elsewhere.length}건 (예: ${fit.elsewhere.slice(0, 3).map((b) => `${b.name}: ${b.section} → ${b.elsewhere}구간`).join(', ')})`);
+        if (fit.noSector) warns.push(`500m 구간 선이 없어 위치를 확인하지 못한 500m 도면 ${fit.noSector}건`);
         const unrecog = looseDrawings.filter((d) => d.status === 'unrecognized').length;
         if (unrecog) warns.push(`파일명으로 노선을 알 수 없는 구간 도면 ${unrecog}건`);
         if (!layers.length) {
@@ -200,9 +335,13 @@ async function inspect(inputPath, onStep = () => {}) {
             defectTotal: defects.length,
             // 화면 목록은 검사 항목(C-1/M-1/V-1)별로 앞 LIST_LIMIT건씩 — 한 항목이 많아도 다른 항목이 가려지지 않게 한다
             defects: ['C-1', 'M-1', 'V-1'].flatMap((c) => defects.filter((d) => d.check.startsWith(c)).slice(0, LIST_LIMIT)),
-            sectors: { count: sectors.records.length, warnings: sectors.warnings },
-            attachments: { total: attFiles.length, matched: attMatched, unmatchedTotal: attUnmatched.length, unmatched: attUnmatched.slice(0, LIST_LIMIT) },
-            drawings: { etc: etcDrawings.length, etcNames: etcDrawings.slice(0, LIST_LIMIT), loose: looseDrawings.slice(0, LIST_LIMIT), looseTotal: looseDrawings.length },
+            sectors: { count: sectors.records.length, warnings: sectors.warnings, unlinked: sectorUnlinked.length },
+            attachments: { total: attFiles.length, matched: attMatched, unmatchedTotal: attUnmatched.length, unmatched: attUnmatched.slice(0, LIST_LIMIT),
+                missingTotal: missingAll.length, missingLayers: missingByLayer },
+            drawings: { etc: etcDrawings.length, etcNames: etcDrawings.slice(0, LIST_LIMIT), loose: looseDrawings.slice(0, LIST_LIMIT), looseTotal: looseDrawings.length,
+                looseMismatchTotal: folderMismatches.reduce((n, g) => n + g.count, 0),
+                looseByStatus: looseDrawings.reduce((m, d) => { m[d.status] = (m[d.status] || 0) + 1; return m; }, {}) },
+            geometry: { sectionLine: geo.sectionLine, sectorPosition: geo.sectorPosition, completeness: geo.completeness, drawingFit: { checked: fit.checked, ok: fit.ok, noSector: fit.noSector, noCenterline: fit.noCenterline, bad: fit.bad.slice(0, LIST_LIMIT), elsewhere: fit.elsewhere.slice(0, LIST_LIMIT) }, geometryResolvedDrawings: geomResolved },
             rankHints,
             // CSV용 전체 목록·조서용 원본 레코드(화면 JSON에는 싣지 않는다)
             _allDefects: defects,

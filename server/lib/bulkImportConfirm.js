@@ -15,6 +15,7 @@ const { parseDelivery } = require('./bulkImportParse');
 const { syncRoadSection } = require('./govSectionSync');
 const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles } = require('./bulkImportAttachments');
 const { candidatesFromParsed, buildDrawingPlan } = require('./looseDrawingPlan');
+const { suggestGroupsByGeometry, sectorLineLookupFor } = require('./looseDrawingGeom');
 const { autoUploadRouteDrawings } = require('./routeDrawingsBulk');
 const { detectRankNameInRoot } = require('./bulkImportRank');
 const { parseSectorShpFiles, makeSectorResolver } = require('./bulkImportSectors');
@@ -255,7 +256,10 @@ async function runBulkConfirm(job, ctx) {
                 totals.roadSectionsUpserted += s.sections;
                 totals.facilityFilesAttached += s.facilityFiles;
                 totals.drawingFilesAttached += s.drawingFiles;
-                routeResults.push({ code: part.code, ok: true });
+                // 올릴 때의 읍면 폴더 이름(예: 양감0102_NO1 → 양감)을 이력에 남긴다. 나중에 구간 도면을 읍면별로 올릴 때
+                // 어느 읍면의 도로인지 알아내는 데 쓴다(looseDrawingPlan.candidatesFromParsed). ZIP 이름만 남으면 읍면을 알 수 없다.
+                const areaDir = path.dirname(root);
+                routeResults.push({ code: part.code, ok: true, ...(path.resolve(areaDir) !== path.resolve(extractDir) ? { area: path.basename(areaDir) } : {}) });
             } catch (e) {
                 console.error(`[bulk-import/confirm] 노선 ${part.code} 저장 실패:`, e);
                 routeResults.push({ code: part.code, ok: false, error: friendlyError(e) });
@@ -360,7 +364,18 @@ async function runBulkConfirm(job, ctx) {
             try {
                 // 구간번호 앞 자리만 다른 도로(001/101)는 파일명만으로 구분되지 않아, 관리번호 폴더·사용자가 고른 구간·읍면 폴더로 정한다(lib/looseDrawingPlan.js).
                 const candidates = await candidatesFromParsed(parsed, extractDir, targetSigunguCode);
-                const plan = buildDrawingPlan({ extractDir, candidates, choices: ctx.drawingChoices || {} });
+                const choices = { ...(ctx.drawingChoices || {}) };
+                let plan = buildDrawingPlan({ extractDir, candidates, choices });
+                // 폴더 이름으로도, 사용자가 확인 화면에서 고른 값으로도 정해지지 않은 묶음은 도면의 실제 위치(500m 선과 겹침)로 한 번 더 골라 본다.
+                const pending = plan.groups.filter((g) => !g.suggested && g.candidates.length > 1 && !Object.prototype.hasOwnProperty.call(choices, g.key));
+                if (pending.length) {
+                    try {
+                        suggestGroupsByGeometry(pending, await sectorLineLookupFor(parsed, extractDir, pending));
+                        let picked = 0;
+                        for (const g of pending) if (g.suggested && g.suggestedBy === 'geometry') { choices[g.key] = g.suggested; picked++; }
+                        if (picked) plan = buildDrawingPlan({ extractDir, candidates, choices });
+                    } catch (e) { console.error('[bulk-import/confirm/drawing-geometry]', e.message); }
+                }
                 const r = await autoUploadRouteDrawings({
                     files: plan.items,
                     hint: null, userId: user.id, userSigungu: targetSigunguCode, recorder,

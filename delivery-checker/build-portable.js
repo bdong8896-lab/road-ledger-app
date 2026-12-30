@@ -37,7 +37,8 @@ const COPYRIGHT_NOTICE = LEGAL_OWNER
 // 검수에 실제로 쓰는 서버 코드(server/lib)와 그 DB 파일 — 서버와 같은 코드를 그대로 복사한다.
 const LIB_FILES = [
     'bulkImportParse.js', 'routeGeom.js', 'dbfParser.js', 'shpParser.js', 'crsRegistry.js', 'bulkImportSectors.js', 'sigunguExtents.json', // 좌표값 위치 검사에 쓰는 시군구 범위
-    'bulkImportAttachments.js', 'bulkImportRank.js', 'routeFileNaming.js', 'zipOpen.js', 'govLayerMap.js', 'schemaLabels.js',
+    'bulkImportAttachments.js', 'bulkImportRank.js', 'routeFileNaming.js', 'looseDrawingPlan.js', 'sheetFit.js', 'looseDrawingGeom.js', 'deliveryGeometryChecks.js', // 구간 도면을 붙일 구간 계산(서버와 같은 코드)
+     'zipOpen.js', 'govLayerMap.js', 'schemaLabels.js',
     'govCodebook.js', 'codeAliases.js', // V-1 코드표 대조
     'govLayerGeom.js', // 도형 종류(점/선/면) 점검
     'govColumnCodes.js', // V-1 레이어·칸별 코드 목록
@@ -106,6 +107,7 @@ for (const f of ['server.js', 'checker.js', 'mapData.js', 'license.js', 'schema-
 copy(path.join(__dirname, 'public'), path.join(appDir, 'delivery-checker', 'public'));
 copy(path.join(repo, 'public', 'vendor', 'xlsx.full.min.js'), path.join(appDir, 'delivery-checker', 'public', 'vendor', 'xlsx.full.min.js')); // 조서 화면의 엑셀 해석 라이브러리
 copy(path.join(repo, 'public', 'data', 'managing_agencies.json'), path.join(appDir, 'delivery-checker', 'data', 'managing_agencies.json')); // 조서의 관리기관 이름
+copy(path.join(repo, 'public', 'vendor', 'dxf-parser.js'), path.join(appDir, 'public', 'vendor', 'dxf-parser.js')); // 도면(DXF) 위치 검증 — server/lib/sheetFit.js 가 ../../public/vendor 에서 읽는다
 copy(path.join(repo, 'public', 'vendor', 'ol.js'), path.join(appDir, 'delivery-checker', 'public', 'vendor', 'ol.js')); // 지도 화면의 지도 라이브러리(OpenLayers)
 // 브이월드 배경지도 키 — 시스템의 로컬 설정(local-portable/defaults.local.env, git 에 올라가지 않음)에서 읽어 패키지에 넣는다(내부 직원용).
 // 키가 없으면 vworld.json 을 만들지 않고, 지도 화면은 배경지도 버튼을 끈 채(도형만)로 열린다.

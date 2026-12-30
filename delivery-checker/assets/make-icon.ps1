@@ -1,6 +1,7 @@
 ﻿# 검수 프로그램 아이콘(checker.ico, checker-256.png)을 그려서 만든다 — 한 번 실행해 결과를 저장소에 두고, 모양을 바꿀 때만 다시 실행한다.
 #   powershell -NoProfile -ExecutionPolicy Bypass -File make-icon.ps1
-# 모양: 짙은 남청색 둥근 사각형 + 흰 점검표(줄 3개) + 초록 확인(✓) 배지. 도로대장 시스템(청록)과 구별되는 색으로 한다.
+# 모양: 짙은 남청색 둥근 사각형 위를 지나가는 도로(밝은 포장면 + 노란 중앙선)와, 그 도로가 검사를 통과했다는 초록 확인(체크) 도장.
+#   문서+체크 모양은 어느 검사 프로그램에나 있어서 버리고, 이 프로그램이 다루는 대상(도로)을 그렸다. 작은 크기(16~32px)에서도 곡선 도로와 초록 도장이 읽히게 단순하게 둔다.
 Add-Type -AssemblyName System.Drawing
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -16,27 +17,35 @@ function New-IconBitmap([int]$size) {
         $p.AddArc($x + $w - $r, $y + $h - $r, $r, $r, 0, 90); $p.AddArc($x, $y + $h - $r, $r, $r, 90, 90); $p.CloseFigure()
         return $p
     }
+    function Pt($x, $y) { return (New-Object System.Drawing.PointF $x, $y) }
 
-    # 배경: 둥근 사각형 + 대각선 그라데이션
+    # 바탕: 둥근 사각형 + 대각선 그라데이션(위 짙은 남색 -> 아래 청색)
+    $tile = RoundRect 8 8 240 240 56
     $rect = New-Object System.Drawing.RectangleF 0, 0, 256, 256
-    $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(255, 18, 44, 96)), ([System.Drawing.Color]::FromArgb(255, 30, 118, 176)), 45.0
-    $g.FillPath($bg, (RoundRect 8 8 240 240 52))
+    $bg = New-Object System.Drawing.Drawing2D.LinearGradientBrush $rect, ([System.Drawing.Color]::FromArgb(255, 14, 32, 68)), ([System.Drawing.Color]::FromArgb(255, 28, 98, 160)), 60.0
+    $g.FillPath($bg, $tile)
 
-    # 점검표(흰 종이) + 줄
-    $paper = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 246, 249, 252))
-    $g.FillPath($paper, (RoundRect 58 36 128 168 18))
-    $line = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 150, 176, 206)), 9
-    $line.StartCap = 'Round'; $line.EndCap = 'Round'
-    $g.DrawLine($line, 82, 76, 160, 76); $g.DrawLine($line, 82, 108, 160, 108); $g.DrawLine($line, 82, 140, 132, 140)
+    # 도로: 바탕 밖으로 이어지는 S자 곡선. 포장면(밝은 회청색) 위에 노란 점선 중앙선
+    $g.SetClip($tile)
+    $road = New-Object System.Drawing.Drawing2D.GraphicsPath
+    $road.AddBezier((Pt 58 290), (Pt 58 150), (Pt 190 170), (Pt 190 -40))
+    $edge = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 214, 224, 238)), 58
+    $edge.LineJoin = 'Round'; $g.DrawPath($edge, $road)
+    $face = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 236, 241, 248)), 50
+    $g.DrawPath($face, $road)
+    $mid = New-Object System.Drawing.Pen ([System.Drawing.Color]::FromArgb(255, 245, 180, 50)), 7
+    $mid.DashPattern = [single[]](3.2, 2.6); $mid.DashCap = 'Round'
+    $g.DrawPath($mid, $road)
+    $g.ResetClip()
 
-    # 확인 배지(초록 원 + 흰 체크)
+    # 확인 도장(초록 원 + 흰 테두리 + 흰 체크) - 도로가 지나가지 않는 오른쪽 아래
     $ring = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 246, 249, 252))
-    $g.FillEllipse($ring, 120, 128, 112, 112)
-    $green = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 34, 170, 98))
-    $g.FillEllipse($green, 128, 136, 96, 96)
+    $g.FillEllipse($ring, 128, 128, 116, 116)
+    $green = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(255, 30, 168, 96))
+    $g.FillEllipse($green, 137, 137, 98, 98)
     $check = New-Object System.Drawing.Pen ([System.Drawing.Color]::White), 15
     $check.StartCap = 'Round'; $check.EndCap = 'Round'; $check.LineJoin = 'Round'
-    $g.DrawLines($check, [System.Drawing.PointF[]]@((New-Object System.Drawing.PointF 152, 186), (New-Object System.Drawing.PointF 170, 205), (New-Object System.Drawing.PointF 202, 164)))
+    $g.DrawLines($check, [System.Drawing.PointF[]]@((Pt 160 189), (Pt 180 209), (Pt 214 166)))
     $g.Dispose()
     if ($size -eq 256) { return $bmp }
     $out = New-Object System.Drawing.Bitmap $size, $size, ([System.Drawing.Imaging.PixelFormat]::Format32bppArgb)

@@ -1450,11 +1450,11 @@ body.admin-mode .rs-file-del-btn { display: inline-flex; }
 }
 #login-box {
     background: var(--panel-mid); border-radius: var(--radius-lg); padding: 40px 36px;
-    width: 320px; text-align: center; box-shadow: 0 8px 32px var(--shadow-strong);
+    width: 360px; max-width: calc(100vw - 32px); text-align: center; box-shadow: 0 8px 32px var(--shadow-strong);
 }
 #login-title { font-size: 1.4rem; font-weight: 800; }
-#login-subtitle { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 20px; }
-#login-error { color: var(--danger-text); font-size: 0.82rem; min-height: 1.2em; margin-bottom: 8px; }
+#login-subtitle { color: var(--text-muted); font-size: 0.85rem; margin-bottom: 24px; }
+#login-error { color: var(--danger-text); font-size: 0.82rem; min-height: 1.3em; margin: 2px 0 8px; text-align: left; }
 #login-box input {
     width: 100%; background: var(--panel-light); border: 1px solid var(--border-med); border-radius: var(--radius-sm);
     color: var(--text-primary); padding: 10px 12px; margin-bottom: 10px; font-size: 0.9rem;
@@ -1507,6 +1507,25 @@ body.cad-popup-page #dxf-layer-list { overflow-y: visible; }
     background: transparent; color: var(--text-muted); font-weight: 600; font-size: 0.82rem; margin-top: 10px;
 }
 #login-box button.login-link-btn:hover { background: transparent; color: var(--text-primary); text-decoration: underline; }
+/* 로그인 칸: 눈에 보이는 이름표 + 비밀번호 보이기 + 키보드 포커스 표시 */
+#login-box .login-field { text-align: left; margin-bottom: 14px; }
+#login-box .login-field label { display: block; margin-bottom: 6px; font-size: 0.8rem; font-weight: 600; color: var(--text-secondary); }
+#login-box .login-field input { margin-bottom: 0; min-height: 44px; font-size: 0.95rem; }
+#login-box input:focus-visible { outline: none; border-color: var(--accent-hover); box-shadow: 0 0 0 3px rgba(58, 133, 224, 0.28); }
+#login-box input[aria-invalid="true"] { border-color: var(--danger-text); }
+#login-box input[aria-invalid="true"]:focus-visible { box-shadow: 0 0 0 3px var(--danger-bg-strong); }
+#login-box button:focus-visible { outline: 2px solid var(--accent-hover); outline-offset: 2px; }
+#login-box #login-submit { min-height: 44px; margin-top: 4px; }
+#login-box #login-submit:disabled { opacity: 0.7; cursor: progress; }
+.login-pw-wrap { position: relative; }
+.login-pw-wrap input { padding-right: 44px; }
+#login-box .login-pw-wrap button, #login-box .login-pw-wrap button:hover {
+    position: absolute; top: 0; right: 0; width: 44px; height: 100%; margin: 0; padding: 0;
+    background: transparent; color: var(--text-muted); border-radius: 0 var(--radius-sm) var(--radius-sm) 0; font-size: 0.95rem;
+}
+#login-box .login-pw-wrap button:hover { color: var(--text-primary); }
+#login-caps { margin-top: 6px; font-size: 0.78rem; color: var(--warn); }
+#login-caps[hidden] { display: none; }
 /* ===== 관리 콘솔(계정·이력·일괄등록) — 지도 위를 덮는 전체 화면 ===== */
 #admin-console {
     position: fixed; inset: 0; z-index: 900; background: var(--panel-dark);
@@ -2268,4 +2287,32 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
 #issue-history .ih-chip { padding: 0 7px; border-radius: 9px; background: var(--chip-bg); color: var(--text-secondary); font-weight: 600; }
 #issue-history .ih-note { margin-top: 2px; color: var(--text-secondary); }
 #issue-history i { color: var(--text-muted); }
+
+/* ===== 지도 화면 다듬기 — 누르기 쉬운 크기, 머리글 정리 ===== */
+/* 사이드바 머리글: 윗줄 = 로고·제목, 아랫줄 = 이름(왼쪽) + 도구 버튼(오른쪽, 한 줄).
+   예전에는 이름과 버튼 6개가 폭이 모자라 두 줄로 어긋나 꺾였다. */
+#sidebar-header { flex-wrap: wrap; row-gap: 10px; padding: 14px; }
+#sidebar-title { flex: 1 1 100%; }
+#user-info { flex: 1 1 100%; flex-wrap: nowrap; justify-content: flex-end; gap: 4px; }
+#user-display-name { order: 0; margin-right: auto; text-align: left; font-weight: 600; color: var(--text-secondary); }
+/* 도구 버튼은 모두 32px 정사각형(예전 23~33px로 제각각) — 켜고 끄는 버튼만 테두리로 구분한다 */
+#user-info button {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; min-width: 0; padding: 0; border-radius: var(--radius-sm); font-size: 0.95rem;
+}
+#user-info button:hover { background: var(--panel-light); }
+#user-info button#admin-mode-toggle.active:hover { background: var(--edit-mode); }
+#user-info button#font-size-btn[data-step="2"]:hover { background: var(--accent); }
+/* 사이드바 접기 탭과 아래쪽 측정·축척 줄도 같은 눈높이로 */
+#sidebarToggle { width: 26px; height: 56px; }
+#map-measure-toolbar { padding: 3px; }
+#map-measure-toolbar button { width: 30px; height: 30px; font-size: 0.85rem; }
+#map-scale { display: flex; align-items: center; height: 36px; padding: 0 12px; }
+#manual-link { height: 36px; }
+#left-toolbar button { min-height: 32px; }
+
+/* 움직임을 줄이도록 설정한 사용자에게는 전환·애니메이션을 사실상 끈다 */
+@media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
+}
 

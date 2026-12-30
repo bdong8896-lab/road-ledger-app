@@ -160,7 +160,7 @@ function parseSectorShpFiles(extractDir) {
                 const roadNo = fieldValue(rec, 'ROAD_NO');
                 const sect = fieldValue(rec, 'SECT');
                 if (!roadNo || sect === undefined || sect === null || sect === '') {
-                    warnings.push(`${dbfFile} ${i + 1}번 레코드: ROAD_NO/SECT 필드가 없어 건너뜁니다.`);
+                    warnings.push(`${dbfFile} ${i + 1}번 레코드: ROAD_NO/SECT 값이 비어 있거나 필드가 없어 건너뜁니다(구간 번호 SECT가 있어야 구간에 연결됩니다).`);
                     return;
                 }
                 const geom = geoms[i] ? reprojectGeometry(geoms[i], readEpsg) : null;
@@ -173,6 +173,7 @@ function parseSectorShpFiles(extractDir) {
                     sect: String(sect).trim().padStart(3, '0'),
                     sectRaw: String(sect).trim(), // 원본 값(2자리일 수 있음) — 구간번호 앞 자리를 바꾼 도로(001/101)를 가려내는 데 쓴다
                     shpName: shpFile,
+                    shpDir: dir, // 이 SHP가 놓인 폴더 — 같은 폴더(또는 그 바로 아래)의 납품 폴더와 연결하는 데 쓴다
                     sectSt: Number(fieldValue(rec, 'SECT_ST')) || 0,
                     sectEd: Number(fieldValue(rec, 'SECT_ED')) || 0,
                     sectLen: Number(fieldValue(rec, 'SECT_LEN')) || 0,
@@ -190,18 +191,44 @@ function parseSectorShpFiles(extractDir) {
 // 구간번호 앞 자리(001/101)로 구분한 납품이 이 경우다(SECT는 2자리여도 끝 두 자리가 같은 구간을 찾는다). 아니면 값을 그대로 쓴다.
 function makeSectorResolver(roots, extractDir) {
     const alias = new Map(); // 납품 폴더 이름 -> [{ roadNo, sect }]
+    const byDir = new Map(); // 폴더 경로 -> [{ roadNo, sect }] — 그 폴더 바로 아래의 납품 폴더들의 구간
+    const addDir = (dir, list) => {
+        const k = path.resolve(dir);
+        if (!byDir.has(k)) byDir.set(k, []);
+        byDir.get(k).push(...list);
+    };
     for (const { root, sections } of roots) {
+        const list = sections.map((sr) => ({ roadNo: sr.row.road_no, sect: String(sr.row.sect).padStart(3, '0') }));
         const parent = path.dirname(root);
+        // 폴더 경로로 잇는 방식은 폴더 이름과 상관없이 동작한다. 읍면 폴더를 통째로 올리든(양감0102_NO1), 그 폴더 안을 바로 올려
+        // 폴더 이름이 사라지든(납품 폴더가 압축 해제 폴더 바로 아래) 500m SHP는 같은 폴더 안에 있기 때문이다.
+        addDir(parent, list);
+        addDir(root, list);
         if (path.resolve(parent) === path.resolve(extractDir)) continue;
         const name = path.basename(parent);
         if (!alias.has(name)) alias.set(name, []);
-        for (const sr of sections) alias.get(name).push({ roadNo: sr.row.road_no, sect: String(sr.row.sect).padStart(3, '0') });
+        alias.get(name).push(...list);
     }
+    const pick = (list, rec) => {
+        const raw = String(rec.sectRaw || rec.sect);
+        return list.find((s) => s.sect === raw.padStart(3, '0')) || list.find((s) => Number(s.sect) % 100 === Number(raw) % 100) || null;
+    };
     return (rec) => {
+        // 1) SHP가 놓인 폴더의 납품 구간 — 노선번호가 같은 것만(ROAD_NO가 '양감0102' 같은 폴더 이름이면 노선번호는 보지 않는다)
+        if (rec.shpDir) {
+            const list = byDir.get(path.resolve(rec.shpDir));
+            if (list && list.length) {
+                const sameNo = list.filter((s) => String(s.roadNo) === String(rec.roadNo));
+                // ROAD_NO가 숫자 노선번호(0008)인데 이 폴더에 같은 번호가 없으면 다른 도로일 수 있어 폴더 연결을 쓰지 않는다.
+                const folderLike = !/^\d+$/.test(String(rec.roadNo));
+                const hit = pick(sameNo.length ? sameNo : (folderLike ? list : []), rec);
+                if (hit) return { roadNo: hit.roadNo, sect: hit.sect };
+            }
+        }
+        // 2) 납품 폴더 이름(예: 양감0102)과 SHP의 ROAD_NO가 같은 경우
         const list = alias.get(rec.roadNo);
         if (!list) return { roadNo: rec.roadNo, sect: rec.sect };
-        const raw = String(rec.sectRaw || rec.sect);
-        const hit = list.find((s) => s.sect === raw.padStart(3, '0')) || list.find((s) => Number(s.sect) % 100 === Number(raw) % 100);
+        const hit = pick(list, rec);
         return hit ? { roadNo: hit.roadNo, sect: hit.sect } : { roadNo: rec.roadNo, sect: rec.sect };
     };
 }

@@ -6,7 +6,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { openZip } = require('./zipOpen');
+const { openZip, extractZipStreaming, STREAM_ZIP_MIN_BYTES } = require('./zipOpen');
 const config = require('../config');
 
 const STAGING_ROOT = path.join(config.uploadDir, 'bulk-import');
@@ -48,10 +48,16 @@ function createEmptyStaging() {
 async function extractZip(zipPath) {
     const { uploadId, extractDir } = createEmptyStaging();
     try {
-        const zip = openZip(zipPath); // 한국어(CP949) 파일명 처리 — lib/zipOpen.js 참고
-        await new Promise((resolve, reject) => {
-            zip.extractAllToAsync(extractDir, true, false, (err) => (err ? reject(err) : resolve()));
-        });
+        if (fs.statSync(zipPath).size >= STREAM_ZIP_MIN_BYTES) {
+            // 1GB 넘는 ZIP은 adm-zip처럼 통째로 메모리에 올리지 않고 하나씩 디스크로 흘려보낸다
+            // (adm-zip은 2GiB 넘는 ZIP을 못 연다 — ERR_FS_FILE_TOO_LARGE. 읍면 폴더 여러 개를 합친 납품 ZIP이 3GB를 넘는다).
+            await extractZipStreaming(zipPath, extractDir);
+        } else {
+            const zip = openZip(zipPath); // 한국어(CP949) 파일명 처리 — lib/zipOpen.js 참고
+            await new Promise((resolve, reject) => {
+                zip.extractAllToAsync(extractDir, true, false, (err) => (err ? reject(err) : resolve()));
+            });
+        }
     } catch (e) {
         // 손상된 ZIP 등으로 실패하면 방금 만든 빈 작업 폴더가 남지 않게 지운다
         // (호출 측은 uploadId를 받기 전이라 정리할 방법이 없음).

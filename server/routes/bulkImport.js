@@ -18,8 +18,9 @@ const {
 } = require('../lib/bulkImportStaging');
 const { findFacilityAttachments, findDrawingFiles, findLooseDrawingFiles, checkFileIntegrity } = require('../lib/bulkImportAttachments');
 const { detectRankNameHints } = require('../lib/bulkImportRank');
-const { parseSectorShpFiles } = require('../lib/bulkImportSectors');
-const { candidatesFromParsed, buildDrawingPlan } = require('../lib/looseDrawingPlan');
+const { parseSectorShpFiles, makeSectorResolver } = require('../lib/bulkImportSectors');
+const { candidatesFromParsed, buildDrawingPlan, mismatchMessage } = require('../lib/looseDrawingPlan');
+const { suggestGroupsByGeometry, sectorLineLookupFor } = require('../lib/looseDrawingGeom');
 
 const router = express.Router();
 router.use(requireAdminReauth); // 이 기능 전체가 관리자 전용 + 관리 콘솔 재인증 필요(15분)
@@ -86,13 +87,25 @@ async function extraChecks(parsed, extractDir, sessionUser) {
     }
     // 구간번호 앞 자리만 다른 도로(001/101)의 구간 도면 — 붙일 구간을 사용자가 고르는 묶음(없으면 빈 배열)
     let drawingGroups = [];
+    let drawingMismatches = [];
     try {
         const candidates = await candidatesFromParsed(parsed, extractDir, sessionUser.sigunguCode || null);
-        drawingGroups = buildDrawingPlan({ extractDir, candidates, choices: {} }).groups;
+        const plan = buildDrawingPlan({ extractDir, candidates, choices: {} });
+        drawingGroups = plan.groups;
+        // 폴더 이름으로 구간을 못 고른 묶음은 도면의 실제 위치(도로 중심선 ↔ 후보 구간의 500m 선)로 골라 본다.
+        try {
+            if (drawingGroups.some((g) => !g.suggested && g.candidates.length > 1)) {
+                const lineOf = await sectorLineLookupFor(parsed, extractDir, drawingGroups);
+                suggestGroupsByGeometry(drawingGroups, lineOf);
+            }
+        } catch (e) {
+            console.error('[bulk-import/drawing-geometry]', e.message);
+        }
+        drawingMismatches = plan.mismatches.map(mismatchMessage);
     } catch (e) {
         console.error('[bulk-import/drawing-plan]', e.message);
     }
-    return { serverCompare, fileCheck, drawingGroups };
+    return { serverCompare, fileCheck, drawingGroups, drawingMismatches };
 }
 
 // extractDir이 이미 채워진 뒤(zip 압축해제든, 폴더 업로드 재구성이든, 서버

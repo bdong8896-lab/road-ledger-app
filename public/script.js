@@ -69,21 +69,54 @@ function scheduleBoundaryFetch(fn) {
 }
 
 // ---------- 로그인 ----------
-document.getElementById('login-submit').addEventListener('click', doLogin);
-document.getElementById('login-password').addEventListener('keydown', (e) => { if (e.key === 'Enter') doLogin(); });
+// <form>의 제출로 처리한다 — Enter 키·비밀번호 관리자·자동 채우기가 모두 같은 길로 들어온다.
+(function initLoginForm() {
+    const form = document.getElementById('login-form');
+    const user = document.getElementById('login-username');
+    const pw = document.getElementById('login-password');
+    const toggle = document.getElementById('login-pw-toggle');
+    const caps = document.getElementById('login-caps');
+    form.addEventListener('submit', (e) => { e.preventDefault(); doLogin(); });
+    // 비밀번호 보이기/가리기
+    toggle.addEventListener('click', () => {
+        const show = pw.type === 'password';
+        pw.type = show ? 'text' : 'password';
+        toggle.setAttribute('aria-pressed', String(show));
+        const label = show ? '비밀번호 가리기' : '비밀번호 보이기';
+        toggle.setAttribute('aria-label', label); toggle.title = label;
+        toggle.firstElementChild.className = show ? 'fa-solid fa-eye-slash' : 'fa-solid fa-eye';
+        pw.focus();
+    });
+    // Caps Lock 이 켜져 있으면 비밀번호 칸 아래에 알린다
+    const checkCaps = (e) => { caps.hidden = !(e.getModifierState && e.getModifierState('CapsLock')); };
+    pw.addEventListener('keydown', checkCaps); pw.addEventListener('keyup', checkCaps);
+    pw.addEventListener('blur', () => { caps.hidden = true; });
+    // 입력을 고치기 시작하면 오류 표시를 거둔다
+    [user, pw].forEach((el) => el.addEventListener('input', () => { el.removeAttribute('aria-invalid'); }));
+    user.focus();
+})();
 
 async function doLogin() {
-    const username = document.getElementById('login-username').value.trim();
-    const password = document.getElementById('login-password').value;
+    const userEl = document.getElementById('login-username');
+    const pwEl = document.getElementById('login-password');
+    const username = userEl.value.trim();
+    const password = pwEl.value;
     const errEl = document.getElementById('login-error');
+    const btn = document.getElementById('login-submit');
     errEl.style.color = '';
     errEl.textContent = '';
+    userEl.removeAttribute('aria-invalid'); pwEl.removeAttribute('aria-invalid');
 
+    // 비어 있는 칸을 표시하고 그 칸으로 커서를 옮긴다
     if (!username || !password) {
-        errEl.textContent = '아이디와 비밀번호를 입력하세요.';
+        const empty = !username ? userEl : pwEl;
+        errEl.textContent = !username ? '아이디를 입력하세요.' : '비밀번호를 입력하세요.';
+        empty.setAttribute('aria-invalid', 'true'); empty.focus();
         return;
     }
 
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = '로그인 중…';
     try {
         const res = await fetch('/api/auth/login', {
             method: 'POST',
@@ -93,6 +126,8 @@ async function doLogin() {
         const data = await res.json();
         if (!res.ok) {
             errEl.textContent = data.error || '로그인에 실패했습니다.';
+            // 입력한 값은 그대로 두고, 비밀번호는 선택해서 바로 다시 칠 수 있게 한다
+            pwEl.setAttribute('aria-invalid', 'true'); pwEl.focus(); pwEl.select();
             return;
         }
         currentUser = data.user;
@@ -105,6 +140,8 @@ async function doLogin() {
         await enterApp();
     } catch (err) {
         errEl.textContent = '서버에 연결할 수 없습니다.';
+    } finally {
+        btn.disabled = false; btn.textContent = '로그인';
     }
 }
 
@@ -224,6 +261,7 @@ function showSignupForm(show) {
     document.getElementById('signup-form').style.display = show ? '' : 'none';
     document.getElementById('signup-error').textContent = '';
     document.getElementById('login-error').textContent = '';
+    if (!show) document.getElementById('login-username').focus();
 }
 
 (function initSignup() {
@@ -5758,6 +5796,7 @@ function initBulkRegister() {
             data.integrity.messages.warnings.forEach((w) => allWarnings.push(w));
         }
         if (data.serverCompare) data.serverCompare.warnings.forEach((w) => allWarnings.push(w));
+        (data.drawingMismatches || []).forEach((w) => allWarnings.push(w));
         if (data.fileCheck && data.fileCheck.brokenTotal) allWarnings.push(`열리지 않거나 손상된 것으로 보이는 사진·보고서·도면 ${data.fileCheck.brokenTotal}건 (0바이트·형식 불일치·끊긴 파일)`);
         if (allWarnings.length) {
             warningsEl.innerHTML = allWarnings.map((w) => escapeHtml(w)).join('<br>');
@@ -5785,7 +5824,7 @@ function initBulkRegister() {
             const unset = g.suggested ? '' : '<option value="__unset" selected>— 구간을 고르세요 —</option>';
             return `<tr>
                 <td>${escapeHtml(g.folder)}</td>
-                <td>${escapeHtml(g.routeNo)} · 구간 ${escapeHtml(g.sect2)}</td>
+                <td>${escapeHtml(g.routeNo)} · 구간 ${escapeHtml(g.sect2)}${g.suggestedBy === 'geometry' ? '<div class="kr-sub" style="margin:2px 0 0;">도면 위치로 확인</div>' : ''}</td>
                 <td class="kr-num">${g.fileCount.toLocaleString()}</td>
                 <td><select class="bulk-drawing-choice" data-idx="${i}">${unset}${opts}<option value="">붙이지 않음</option></select></td>
             </tr>`;
@@ -5793,7 +5832,7 @@ function initBulkRegister() {
         box.innerHTML = `
             <div class="kr-head"><span>구간 도면 — 붙일 구간 선택</span></div>
             <div class="kr-sub" style="margin:4px 0 8px;">같은 노선번호·구간 끝 두 자리가 여러 도로에 있어 파일명만으로는 구분되지 않는 도면입니다.
-                폴더 이름으로 미리 골라 두었으니 확인하고, 다르면 바꾸세요. 고르지 않으면 이 도면은 붙이지 않고 결과에 "인식 못함"으로 알려 줍니다.</div>
+                폴더 이름 또는 도면의 실제 위치(500m 구간 선과 겹쳐 본 결과)로 미리 골라 두었으니 확인하고, 다르면 바꾸세요. 고르지 않으면 이 도면은 붙이지 않고 결과에 "인식 못함"으로 알려 줍니다.</div>
             <table class="kr-table"><thead><tr><th>도면 폴더</th><th>노선 · 구간</th><th>파일 수</th><th>붙일 구간</th></tr></thead><tbody>${rows}</tbody></table>`;
         box._groups = groups;
     }

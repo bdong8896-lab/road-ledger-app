@@ -24,13 +24,23 @@
         <img id="login-logo" class="app-logo" src="favicon.svg" alt="">
         <div id="login-title">도로대장 시스템</div>
         <div id="login-subtitle">Road Ledger System</div>
-        <div id="login-form">
-            <div id="login-error"></div>
-            <input type="text" id="login-username" placeholder="아이디" autocomplete="username">
-            <input type="password" id="login-password" placeholder="비밀번호" autocomplete="current-password">
-            <button id="login-submit">로그인</button>
+        <form id="login-form" novalidate>
+            <div class="login-field">
+                <label for="login-username">아이디</label>
+                <input type="text" id="login-username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="50">
+            </div>
+            <div class="login-field">
+                <label for="login-password">비밀번호</label>
+                <div class="login-pw-wrap">
+                    <input type="password" id="login-password" autocomplete="current-password" maxlength="100">
+                    <button type="button" id="login-pw-toggle" aria-label="비밀번호 보이기" aria-pressed="false" title="비밀번호 보이기"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+                </div>
+                <div id="login-caps" hidden><i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Caps Lock이 켜져 있습니다</div>
+            </div>
+            <div id="login-error" role="alert"></div>
+            <button type="submit" id="login-submit">로그인</button>
             <button type="button" id="show-signup-btn" class="login-link-btn">회원가입</button>
-        </div>
+        </form>
         <div id="signup-form" style="display:none;">
             <div id="signup-title">회원가입 신청</div>
             <div id="signup-notice">신청 후 관리자가 승인하면 로그인할 수 있습니다.</div>
