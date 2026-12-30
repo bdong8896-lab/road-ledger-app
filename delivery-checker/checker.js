@@ -378,6 +378,7 @@ async function inspect(inputPath, onStep = () => {}) {
             rankHints,
             // CSV용 전체 목록·조서용 원본 레코드(화면 JSON에는 싣지 않는다)
             _allDefects: defects,
+            _missingAll: missingAll,
             _parsed: parsed,
         };
     } finally {
@@ -385,4 +386,104 @@ async function inspect(inputPath, onStep = () => {}) {
     }
 }
 
-module.exports = { inspect, defectsToCsv, buildLedger };
+// 검수 결과를 엑셀 한 파일로 — 결과 화면의 오류·경고와, 화면에는 앞부분만 보이는 목록의 전체를 시트별로 담는다.
+// 결함·사진 누락이 하나도 없어도 만들어진다(종합 시트에 판정만 있어도 업체에 그대로 전달할 수 있게).
+async function buildResultWorkbook(result) {
+    let ExcelJS;
+    try { ExcelJS = require('exceljs'); } catch (e) { ExcelJS = require('../server/node_modules/exceljs'); }
+    const wb = new ExcelJS.Workbook();
+    const flat = (o) => Object.entries(o || {}).filter(([, v]) => v !== null && v !== undefined && typeof v !== 'object').map(([k, v]) => `${k}=${v}`).join(', ');
+    const sheet = (name, head, rows, widths) => {
+        const ws = wb.addWorksheet(name);
+        ws.addRow(head).font = { bold: true };
+        ws.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFE8EEF5' } };
+        rows.forEach((r) => ws.addRow(r));
+        ws.views = [{ state: 'frozen', ySplit: 1 }];
+        ws.columns.forEach((c, i) => { c.width = widths[i] || 14; c.alignment = { vertical: 'top', wrapText: true }; });
+        if (rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1, column: head.length } };
+        return ws;
+    };
+    const VERDICT_TEXT = { ok: '문제 없음', warn: '등록은 가능하지만 확인할 항목이 있음', error: '등록할 수 없거나 일부가 등록되지 않는 문제가 있음' };
+    // 1) 종합
+    const sum = [
+        ['판정', VERDICT_TEXT[result.verdict] || result.verdict, ''],
+        ['검수한 파일', result.input && result.input.path, ''],
+        ['검수 일시', new Date().toLocaleString('ko-KR'), ''],
+        ['납품 폴더(구간) 수', (result.deliveryCodes || []).length, ''],
+        ['레이어 수', result.layers.length, ''],
+        ['신규 / 삭제 건수', `${result.totalNew} / ${result.totalDelete}`, ''],
+        ['오류', result.errors.length, ''],
+        ['경고', result.warnings.length, ''],
+        ['KRRIS 결함 등', result.defectTotal, ''],
+    ];
+    result.errors.forEach((m, i) => sum.push(['오류 ' + (i + 1), '오류', m]));
+    result.warnings.forEach((m, i) => sum.push(['경고 ' + (i + 1), '경고', m]));
+    sheet('종합', ['항목', '값/구분', '내용'], sum, [18, 40, 110]);
+    // 2) 구간별 요약
+    sheet('구간별 요약', ['관리번호', '노선', '노선번호', '구간', '총괄(A0020000)', '레이어 수', '신규', '삭제', '필수값 빈칸', '코드표 외', 'ID 중복', '도형 종류', '인코딩', '관리번호 불일치', '위치 이탈'],
+        (result.integrity.sections || []).map((x) => [x.deliveryCode, x.roadName, x.roadNo, x.sect, x.hasSection ? '있음' : '없음', x.layerCount, x.newTotal, x.deleteTotal,
+            x.issues.nn, x.issues.code, x.issues.dup, x.issues.geom, x.issues.encoding, x.issues.mismatch, x.issues.position]),
+        [18, 14, 10, 8, 14, 10, 8, 8, 12, 10, 8, 10, 8, 14, 10]);
+    // 3) 결함 목록(전체)
+    sheet('결함 목록', ['검사항목', '레이어코드', '레이어', '대상ID', '파일', '행', '필드', '필드명', '내용'],
+        (result._allDefects || []).map((r) => [r.check, r.code, r.layer, r.pk, r.file, r.row, r.field, r.label, r.detail]), [12, 12, 18, 30, 34, 8, 14, 16, 50]);
+    // 4) 납품 데이터 점검(ID 중복·도형·인코딩·관리번호·연장)
+    const ig = result.integrity;
+    const igRows = [];
+    (ig.idDuplicates || []).forEach((x) => igRows.push(['ID 중복', x.koreanName, `${x.pk} — ${x.count}번 나옴 ${(x.locations || []).map((l) => (typeof l === 'string' ? l : flat(l))).join(' / ')}`]));
+    (ig.deleteConflicts || []).forEach((x) => igRows.push(['신규·삭제 ID 겹침', x.koreanName, x.pk]));
+    (ig.geometry || []).forEach((x) => igRows.push(['도형 종류', x.koreanName || x.code || '', flat(x)]));
+    (ig.encoding || []).forEach((x) => igRows.push(['한글 인코딩', '', typeof x === 'string' ? x : flat(x)]));
+    (ig.routeMismatch || []).forEach((x) => igRows.push(['관리번호 불일치', '', typeof x === 'string' ? x : flat(x)]));
+    const lc = ig.lengthCheck || {};
+    for (const [k, label] of [['swaps', '구간 선이 서로 바뀐 의심'], ['mismatches', '구간 연장 불일치'], ['facilityOver', '시설물 위치가 연장 초과'], ['offRoute', '시설물이 구간 선에서 멀리 떨어짐']]) {
+        (lc[k] || []).forEach((x) => igRows.push([label, '', typeof x === 'string' ? x : (x.message || flat(x.a ? { ...x.a, ...Object.fromEntries(Object.entries(x.b || {}).map(([a, b]) => ['b_' + a, b])) } : x))]));
+    }
+    sheet('납품 데이터 점검', ['점검', '레이어', '내용'], igRows, [22, 22, 110]);
+    // 5) 구간·도면 위치 점검
+    const g = result.geometry || {};
+    const gRows = [];
+    (g.sectionLine || []).forEach((x) => gRows.push(['구간 선', x.section || '', x.message]));
+    (g.sectorPosition || []).forEach((x) => gRows.push(['500m 선 위치', x.section || '', x.message]));
+    (g.completeness || []).forEach((x) => gRows.push(['완전성', x.section || '', x.message]));
+    const fitD = g.drawingFit || {};
+    (fitD.bad || []).forEach((x) => gRows.push([x.kind === 'scale' ? '도면 크기' : '도면 위치', x.section || '', `${x.name} — ${flat(x)}`]));
+    (fitD.elsewhere || []).forEach((x) => gRows.push(['도면이 다른 구간 위치', x.section || '', `${x.name} — ${flat(x)}`]));
+    (fitD.short || []).forEach((x) => gRows.push(['도면 길이 짧음', x.section || '', `${x.name} — 500m 선보다 ${x.shortM}m 짧게 그려짐(양 끝이 잘림)`]));
+    sheet('구간·도면 위치', ['점검', '구간', '내용'], gRows, [18, 26, 110]);
+    // 6) 사진·보고서 누락(전체)
+    sheet('사진·보고서 누락', ['레이어코드', '레이어', '시설물 ID'], (result._missingAll || []).map((x) => [x.code, x.layer, x.id]), [12, 22, 50]);
+    // 7) 연결 안 된 사진·보고서, 파일 손상
+    const fRows = [];
+    ((result.attachments && result.attachments.unmatched) || []).forEach((x) => fRows.push(['시설물에 연결되지 않은 파일', typeof x === 'string' ? x : (x.name || x.file || flat(x))]));
+    ((result.fileCheck && result.fileCheck.broken) || []).forEach((x) => fRows.push(['손상된 파일', typeof x === 'string' ? x : (x.file || x.name ? `${x.file || x.name} — ${x.reason || x.problem || ''}` : flat(x))]));
+    sheet('파일 점검', ['점검', '내용'], fRows, [28, 110]);
+    return Buffer.from(await wb.xlsx.writeBuffer());
+}
+
+// 검사 기준 스키마(시설물 레이어 49종의 필드 구성) — "검사 기준 스키마" 보기 화면과 CSV 내려받기에 쓴다.
+function buildSchemaDoc() {
+    const { GOV_LAYER_MAP } = require('../server/lib/govLayerMap');
+    const { GOV_LAYER_GEOM, GEOM_KIND_LABEL } = require('../server/lib/govLayerGeom');
+    const { getTableLabels } = require('../server/lib/schemaLabels');
+    const HIDDEN = new Set(['geom', 'sigungu_code']);
+    const layers = Object.entries(GOV_LAYER_MAP).map(([code, v]) => {
+        const t = snapshot.tables[v.table] || { columns: [], required: [] };
+        const labels = getTableLabels(v.table);
+        const req = new Set(t.required);
+        return {
+            code, name: v.koreanName, table: v.table,
+            geom: GEOM_KIND_LABEL[GOV_LAYER_GEOM[code]] || '',
+            columns: t.columns.filter((c) => !HIDDEN.has(c)).map((c) => ({ name: c, label: labels[c] || '', required: req.has(c) })),
+        };
+    });
+    return { generatedAt: snapshot.generatedAt, layers };
+}
+function schemaToCsv(doc) {
+    const q = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+    const rows = [['레이어코드', '레이어명', '테이블', '도형', '필드', '한글 설명', '필수'].map(q).join(',')];
+    for (const l of doc.layers) for (const c of l.columns) rows.push([l.code, l.name, l.table, l.geom, c.name, c.label, c.required ? '필수' : ''].map(q).join(','));
+    return '\ufeff' + rows.join('\r\n') + '\r\n';
+}
+
+module.exports = { inspect, defectsToCsv, buildLedger, buildSchemaDoc, schemaToCsv, buildResultWorkbook };

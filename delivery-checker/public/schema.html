@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>검사 기준 스키마</title>
+<style>
+:root { --bg: #f4f6f9; --panel: #fff; --panel-2: #eef2f7; --text: #1b2430; --muted: #66758a; --line: #d9e0ea; --accent: #2c6db5; --req: #b4412f; }
+@media (prefers-color-scheme: dark) { :root { --bg: #12161c; --panel: #1b212a; --panel-2: #232b36; --text: #e6ebf2; --muted: #93a1b5; --line: #323c4a; --accent: #4a90d9; --req: #ff8a7a; } }
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.5 "Malgun Gothic", "맑은 고딕", sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 1.25rem; margin: 0 0 4px; }
+.sub { color: var(--muted); font-size: .85rem; margin-bottom: 14px; }
+.bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 14px; }
+input[type=search] { flex: 1; min-width: 220px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; }
+a.btn { padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); text-decoration: none; font-size: .85rem; }
+a.btn:hover { border-color: var(--accent); color: var(--accent); }
+details { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; }
+summary { padding: 9px 12px; cursor: pointer; display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+summary .nm { font-weight: 600; }
+summary .meta { color: var(--muted); font-size: .8rem; }
+.wrap { padding: 0 12px 12px; overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .85rem; }
+th, td { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); }
+th { background: var(--panel-2); font-weight: 600; }
+td.f { font-family: Consolas, monospace; }
+.req { color: var(--req); font-weight: 600; }
+.note { color: var(--muted); font-size: .8rem; margin-top: 18px; }
+.empty { color: var(--muted); padding: 24px 0; }
+</style>
+</head>
+<body>
+<main>
+    <h1>검사 기준 스키마</h1>
+    <div class="sub" id="sub">불러오는 중…</div>
+    <div class="bar">
+        <input type="search" id="q" placeholder="레이어명·코드·필드·설명으로 찾기" aria-label="검색">
+        <a class="btn" href="/api/schema.csv">CSV 내려받기(엑셀에서 열기)</a>
+    </div>
+    <div id="list"></div>
+    <div class="note">필수 표시가 있는 필드는 DBF 안에 열이 있어야 하고, 값이 비어 있으면 KRRIS 사전검사에서 지적됩니다. 이 목록은 국토부 도로대장공간정보 정의서 v2.3 기준으로 프로그램을 만든 시점의 서버 스키마입니다.</div>
+</main>
+<script>
+const esc = (s) => String(s == null ? '' : s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+let doc = null;
+function render() {
+    const q = document.getElementById('q').value.trim().toLowerCase();
+    const out = [];
+    for (const l of doc.layers) {
+        const layerHit = !q || `${l.code} ${l.name} ${l.table}`.toLowerCase().includes(q);
+        const cols = layerHit ? l.columns : l.columns.filter((c) => `${c.name} ${c.label}`.toLowerCase().includes(q));
+        if (!cols.length) continue;
+        const reqN = l.columns.filter((c) => c.required).length;
+        out.push(`<details${q ? ' open' : ''}><summary><span class="nm">${esc(l.name)}</span><span class="meta">${esc(l.code)} · ${esc(l.table)} · 도형 ${esc(l.geom || '-')} · 필드 ${l.columns.length}개 · 필수 ${reqN}개</span></summary>
+            <div class="wrap"><table><thead><tr><th>필드</th><th>한글 설명</th><th>필수</th></tr></thead><tbody>${
+                cols.map((c) => `<tr><td class="f">${esc(c.name)}</td><td>${esc(c.label)}</td><td>${c.required ? '<span class="req">필수</span>' : ''}</td></tr>`).join('')
+            }</tbody></table></div></details>`);
+    }
+    document.getElementById('list').innerHTML = out.join('') || '<div class="empty">찾는 내용이 없습니다.</div>';
+}
+fetch('/api/schema').then((r) => r.json()).then((d) => {
+    doc = d;
+    document.getElementById('sub').textContent = `${String(d.generatedAt || '').slice(0, 10)} 생성본 · 시설물 레이어 ${d.layers.length}종`;
+    render();
+    document.getElementById('q').addEventListener('input', render);
+}).catch((e) => { document.getElementById('sub').textContent = '불러오지 못했습니다: ' + e.message; });
+</script>
+</body>
+</html>

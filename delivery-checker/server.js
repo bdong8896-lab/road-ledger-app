@@ -9,7 +9,7 @@ const { spawn, exec } = require('child_process');
 let AdmZip;
 try { AdmZip = require('adm-zip'); } catch (e) { AdmZip = require('../server/node_modules/adm-zip'); }   // 패키지에서는 프로그램/node_modules, 개발 PC에서는 server/node_modules
 const https = require('https');
-const { inspect, defectsToCsv, buildLedger } = require('./checker');
+const { inspect, defectsToCsv, buildLedger, buildSchemaDoc, schemaToCsv, buildResultWorkbook } = require('./checker');
 const { buildMapData, mapFeatureInfo } = require('./mapData');
 const license = require('./license');
 
@@ -247,6 +247,26 @@ const server = http.createServer(async (req, res) => {
             request.on('timeout', () => request.destroy(new Error('VWorld timeout')));
             request.on('error', () => { if (res.headersSent) return res.destroy(); res.writeHead(502); res.end('배경지도를 받지 못했습니다.'); });
             return;
+        }
+        // ---- 검사 기준 스키마(시설물 레이어별 필드 구성) 보기·내려받기 ----
+        if (req.method === 'GET' && url.pathname === '/schema.html') {
+            res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+            return res.end(fs.readFileSync(path.join(__dirname, 'public', 'schema.html')));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/schema') return sendJson(res, 200, buildSchemaDoc());
+        if (req.method === 'GET' && url.pathname === '/api/schema.csv') {
+            const doc = buildSchemaDoc();
+            const name = `검사기준_스키마_${String(doc.generatedAt || '').slice(0, 10)}.csv`;
+            res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+            return res.end(schemaToCsv(doc));
+        }
+        if (req.method === 'GET' && url.pathname === '/api/result.xlsx') {
+            if (!last) return sendJson(res, 404, { error: '검수 결과가 없습니다. 먼저 검수를 실행하세요.' });
+            const buf = await buildResultWorkbook(last);
+            const code = (last.deliveryCodes || []).slice(0, 3).join('_') || 'delivery';
+            const name = `납품검수결과_${code}_${new Date().toISOString().slice(0, 10)}.xlsx`;
+            res.writeHead(200, { 'Content-Type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'Content-Length': buf.length, 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(name)}` });
+            return res.end(buf);
         }
         if (req.method === 'GET' && url.pathname === '/api/defects.csv') {
             if (!last) { res.writeHead(404); return res.end('검수 결과가 없습니다.'); }

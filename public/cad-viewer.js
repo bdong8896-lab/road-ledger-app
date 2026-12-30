@@ -1222,9 +1222,14 @@ const dxfViewer = {
     _fitOrRestoreView() {
         const pending = this._pendingRestoreView;
         this._pendingRestoreView = null;
+        // 도면의 바운딩박스는 직사각형이라, 길게 이어지거나 비스듬한 도면은 박스 안에 빈 곳이 많다.
+        // 기억해둔 위치가 박스 안이라는 이유만으로 그대로 이어서 보여주면 아무것도 없는 곳이 열려
+        // "도면이 안 보인다"가 되므로, 그 화면 범위 안에 실제로 그려질 도형이 있을 때만 이어서 보여준다.
         if (pending && this.bbox && this.canvas &&
             pending.worldX >= this.bbox.minX && pending.worldX <= this.bbox.maxX &&
-            pending.worldY >= this.bbox.minY && pending.worldY <= this.bbox.maxY) {
+            pending.worldY >= this.bbox.minY && pending.worldY <= this.bbox.maxY &&
+            Number.isFinite(pending.scale) && pending.scale > 0 &&
+            this._hasContentInView(pending.worldX, pending.worldY, pending.scale)) {
             this.scale = pending.scale;
             this.panX = this.canvas.width / 2 - pending.worldX * this.scale;
             this.panY = this.canvas.height / 2 - pending.worldY * this.scale;
@@ -1232,6 +1237,21 @@ const dxfViewer = {
             return;
         }
         this.fit();
+    },
+
+    // (worldX, worldY)를 화면 가운데에 두고 이 배율로 봤을 때, 화면 안에 그려질 도형의 점이 몇 개라도 있는지.
+    _hasContentInView(worldX, worldY, scale) {
+        const halfW = (this.canvas.width / 2) / scale, halfH = (this.canvas.height / 2) / scale;
+        const x0 = worldX - halfW, x1 = worldX + halfW, y0 = worldY - halfH, y1 = worldY + halfH;
+        let hits = 0;
+        for (const e of this.entities) {
+            if (e.layer === 'TITLE' || this.layerVisible[e.layer] === false) continue;
+            const pts = this._entityPoints(e);
+            for (const p of pts) {
+                if (p[0] >= x0 && p[0] <= x1 && p[1] >= y0 && p[1] <= y1) { if (++hits >= 5) return true; break; }
+            }
+        }
+        return false;
     },
 
     // 엔티티 하나가 차지하는 점들(바운딩박스 계산용).
