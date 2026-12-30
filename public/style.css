@@ -2326,3 +2326,13 @@ input[type="checkbox"]:focus-visible, input[type="radio"]:focus-visible { outlin
     *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; scroll-behavior: auto !important; }
 }
 
+/* 검색보기 — 검색 방법 안내(접었다 펼침) */
+.search-help { margin: 0 0 8px; border: 1px solid var(--border-med); border-radius: var(--radius-sm); background: var(--panel-light); }
+.search-help > summary { cursor: pointer; padding: 6px 10px; font-size: 0.82rem; color: var(--text-secondary); }
+.search-help > summary:hover { color: var(--text-primary); }
+.search-help-body { padding: 2px 10px 10px; font-size: 0.8rem; line-height: 1.55; color: var(--text-secondary); }
+.search-help-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.search-help-list li { display: flex; flex-direction: column; gap: 1px; }
+.search-help-list b { color: var(--text-primary); font-weight: 600; }
+.search-help-list em { font-style: normal; color: var(--accent-hover); font-size: 0.78rem; }
+.search-help-note { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border-med); color: var(--text-muted); }

@@ -429,9 +429,22 @@
 
         <div id="searchview-tab" class="sidebar-tab-content" style="display:none;">
             <div id="search-section">
-                <input type="text" id="searchInput" placeholder="노선명·주소·시설물 ID 입력" onkeydown="if(event.key==='Enter')runUnifiedSearch(1)">
+                <input type="text" id="searchInput" placeholder="노선명·km·주소·시설물 ID 입력 (예: 고지선 1.6km)" onkeydown="if(event.key==='Enter')runUnifiedSearch(1)">
                 <button class="btn-squared" onclick="runUnifiedSearch(1)"><span class="btn-text">검색</span></button>
             </div>
+            <details id="search-help" class="search-help">
+                <summary>검색 방법</summary>
+                <div class="search-help-body">
+                    <ul class="search-help-list">
+                        <li><b>노선</b><span>노선명 일부를 입력합니다.</span><em>고지선 · 장어</em></li>
+                        <li><b>노선 + km 위치</b><span>구간 시점에서 지도 선을 따라간 거리의 지점으로 이동합니다. 단위는 km(㎞·키로·k도 됩니다).</span><em>고지선 1.6km</em></li>
+                        <li><b>구간까지 지정</b><span>이름이 같은 구간이 여럿이면 모두 나오고, 연장보다 먼 구간은 "찾을 수 없음"으로 표시됩니다. 구간을 쓰면 그 구간만 나옵니다.</span><em>고지선 101구간 1.6km · 0106-101 1.6km</em></li>
+                        <li><b>시설물</b><span>ID(6자 이상, 일부도 가능), 종류와 번호, 종류만, 이름으로 찾습니다.</span><em>표지 12 · 가로등 3 · 가로등 · ○○교</em></li>
+                        <li><b>도로명·지번·명칭</b><span>주소와 장소 이름을 찾습니다.</span><em>○○로 12 · ○○읍 ○○리 123-4</em></li>
+                    </ul>
+                    <div class="search-help-note">읍면 이름으로 호선을 보려면 <b>데이터보기</b> 탭의 "노선·구간·읍면 찾기"를 쓰세요. 위 분류 탭을 누르면 그 종류만 검색됩니다(km 위치는 전체·노선에서 동작).</div>
+                </div>
+            </details>
             <div id="search-category-tabs">
                 <button class="sc-tab-button active" data-cat="전체">전체</button>
                 <button class="sc-tab-button" data-cat="노선">노선</button>
@@ -443,8 +456,8 @@
             <div id="search-results-wrapper">
                 <div class="search-empty-hint">
                     <i class="fa-solid fa-magnifying-glass-location"></i>
-                    <div>노선명, 주소, 시설물로 검색하세요.</div>
-                    <div class="search-empty-examples">예: 8호선 · ○○로 12 · ○○읍 ○○리 123-4 · 장어선 2.3km(노선+km 위치)<br>시설물: R23150758950000800120260003(ID) · 표지 12 · 가로등 3 · ○○교</div>
+                    <div>노선명, km 위치, 주소, 시설물로 검색하세요.</div>
+                    <div class="search-empty-examples">예: 고지선 1.6km · 표지 12 · ○○로 12 · ○○읍 ○○리 123-4<br>위쪽 "검색 방법"을 누르면 자세한 입력 방법이 나옵니다.</div>
                 </div>
             </div>
             <div id="search-results-pager"></div>
