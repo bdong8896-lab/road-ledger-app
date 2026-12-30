@@ -64,6 +64,44 @@ function fitSheetToWorld(sheetLine, worldLine) {
     return { ...best, sheetLength: a.length, worldLength: b.length };
 }
 
+// 도면 중심선이 구간 선보다 짧게 그려진 도면(양 끝이 잘림)의 부분 맞춤: 배율은 1(도면 단위가 m)로 고정하고 회전·이동만 구해,
+// 도면 중심선이 구간 선의 어느 부분에 놓이는지 선을 따라 밀어 가며 가장 잘 맞는 자리를 찾는다. 반환은 fitSheetToWorld와 같은 모양(+ partial, offsetM).
+// 억지로 길이를 늘려 맞추는 것(배율 1.1 등)보다 위치가 정확하고, 어느 쪽이 얼마나 짧은지도 알 수 있다.
+function fitSheetPartial(sheetLine, worldLine) {
+    const N = 60;
+    const a = resamplePolyline(sheetLine, N);
+    if (!a) return null;
+    const step = a.length / (N - 1);
+    let wl = 0;
+    for (let i = 1; i < worldLine.length; i++) wl += Math.hypot(worldLine[i][0] - worldLine[i - 1][0], worldLine[i][1] - worldLine[i - 1][1]);
+    const M = Math.round(wl / step) + 1;
+    if (M <= N) return null;
+    const w = resamplePolyline(worldLine, M);
+    if (!w) return null;
+    const rotOnly = (A, B) => {
+        let ax = 0, ay = 0, bx = 0, by = 0;
+        for (let i = 0; i < A.length; i++) { ax += A[i][0]; ay += A[i][1]; bx += B[i][0]; by += B[i][1]; }
+        ax /= A.length; ay /= A.length; bx /= A.length; by /= A.length;
+        let sxx = 0, sxy = 0;
+        for (let i = 0; i < A.length; i++) { const x = A[i][0] - ax, y = A[i][1] - ay, u = B[i][0] - bx, v = B[i][1] - by; sxx += x * u + y * v; sxy += x * v - y * u; }
+        const th = Math.atan2(sxy, sxx), c = Math.cos(th), sn = Math.sin(th);
+        const tx = bx - (c * ax - sn * ay), ty = by - (sn * ax + c * ay);
+        let err = 0;
+        for (let i = 0; i < A.length; i++) { const px = c * A[i][0] - sn * A[i][1] + tx, py = sn * A[i][0] + c * A[i][1] + ty; err += (px - B[i][0]) ** 2 + (py - B[i][1]) ** 2; }
+        return { s: 1, cos: c, sin: sn, tx, ty, rms: Math.sqrt(err / A.length) };
+    };
+    let best = null;
+    for (const rev of [false, true]) {
+        const W = rev ? w.pts.slice().reverse() : w.pts;
+        for (let off = 0; off + N <= W.length; off++) {
+            const f = rotOnly(a.pts, W.slice(off, off + N));
+            if (!best || f.rms < best.rms) best = { ...f, offsetStepM: off * (w.length / (M - 1)), rev };
+        }
+    }
+    if (!best) return null;
+    return { ...best, sheetLength: a.length, worldLength: w.length, partial: true };
+}
+
 // 같은 선을 갔다가 되돌아오는 폴리선(시작점=끝점, 길이는 두 배 — 매설물도에서 확인)은 한 번만 간 것으로 줄인다.
 // 그대로 두면 이어 붙이는 과정에서 중심선이 두 배로 길어져 구간 선에 맞지 않는다.
 function collapseOutAndBack(pts) {
@@ -145,7 +183,16 @@ function fitCenterlineToLonLat(centerline, lonLatPts) {
     const world = lonLatPts.map((c) => proj4('EPSG:4326', 'EPSG:5186', c));
     const fit = fitSheetToWorld(centerline.pts, world);
     if (!fit) return null;
-    return { rms: fit.rms, scale: fit.s, ok: fitAccepted(fit) };
+    const ok = fitAccepted(fit);
+    // 화면(지도 겹쳐 보기)과 같이: 도면 중심선이 구간 선보다 5~25% 짧게 그려진 도면은 배율 1 고정 부분 맞춤으로 다시 본다.
+    if (!ok) {
+        const ratio = fit.sheetLength / fit.worldLength;
+        if (ratio < 0.95 && ratio > 0.75) {
+            const part = fitSheetPartial(centerline.pts, world);
+            if (part && part.rms < 5) return { rms: part.rms, scale: 1, ok: true, partial: true, shortM: Math.round(part.worldLength - part.sheetLength) };
+        }
+    }
+    return { rms: fit.rms, scale: fit.s, ok };
 }
 
 module.exports = { readSheetCenterline, fitCenterlineToLonLat, fitAccepted, findSheetCenterline, fitSheetToWorld };

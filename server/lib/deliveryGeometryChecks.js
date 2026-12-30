@@ -234,7 +234,7 @@ function checkDelivery({ sections, sectors, drawings, maxDrawings = 3000 }) {
     }
 
     // 4) 도면 위치
-    const fit = { checked: 0, ok: 0, bad: [], noSector: 0, noCenterline: 0, elsewhere: [] };
+    const fit = { checked: 0, ok: 0, bad: [], noSector: 0, noCenterline: 0, elsewhere: [], short: [] };
     const lineOf = (routeNo, sect, startKm) => {
         const secs = sectorsBySect.get(sectKey(routeNo, sect)) || [];
         const hit = secs.find((r) => Math.abs(r.sectSt - startKm) < 0.0005);
@@ -265,7 +265,7 @@ function checkDelivery({ sections, sectors, drawings, maxDrawings = 3000 }) {
             }
             const own = r && r.ok ? r.rms : Infinity;
             if (other && other.rms * 2 <= own) { entry.elsewhere = other.sect; fit.elsewhere.push(entry); continue; }
-            if (r && r.ok) { fit.ok++; continue; }
+            if (r && r.ok) { fit.ok++; if (r.partial) fit.short.push({ ...entry, shortM: r.shortM }); continue; }
             entry.kind = r && r.rms <= 5 ? 'scale' : 'position'; // 모양은 맞는데 크기만 다른 도면 / 위치(모양)가 안 맞는 도면
             fit.bad.push(entry);
         }

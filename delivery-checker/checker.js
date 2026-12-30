@@ -306,6 +306,7 @@ async function inspect(inputPath, onStep = () => {}) {
         if (fitPos.length) warns.push(`구간의 500m 선과 위치가 맞지 않는 500m 도면 ${fitPos.length}건 (예: ${fitPos.slice(0, 3).map((b) => `${b.name} → ${b.section}`).join(', ')})`);
         if (fitScale.length) warns.push(`500m 선과 모양은 맞지만 도면 크기가 달라 지도 겹쳐 보기 맞춤 한도(±5%)를 넘는 500m 도면 ${fitScale.length}건 (예: ${fitScale.slice(0, 3).map((b) => `${b.name} ${b.section} 배율 ${b.scale}`).join(', ')})`);
         if (fit.elsewhere.length) warns.push(`붙은 구간이 아니라 같은 노선의 다른 구간 위치에 맞는 500m 도면 ${fit.elsewhere.length}건 (예: ${fit.elsewhere.slice(0, 3).map((b) => `${b.name}: ${b.section} → ${b.elsewhere}구간`).join(', ')})`);
+        if (fit.short.length) warns.push(`도면 안 도로 중심선이 500m 선보다 5% 넘게 짧게 그려진 500m 도면 ${fit.short.length}건 — 위치는 맞고 지도에는 구간 선의 알맞은 자리에 앉지만 양 끝이 잘린 도면입니다 (예: ${fit.short.slice(0, 3).map((b) => `${b.name} ${b.shortM}m 짧음`).join(', ')})`);
         if (fit.noSector) warns.push(`500m 구간 선이 없어 위치를 확인하지 못한 500m 도면 ${fit.noSector}건`);
         const unrecog = looseDrawings.filter((d) => d.status === 'unrecognized').length;
         if (unrecog) warns.push(`파일명으로 노선을 알 수 없는 구간 도면 ${unrecog}건`);
@@ -341,7 +342,7 @@ async function inspect(inputPath, onStep = () => {}) {
             drawings: { etc: etcDrawings.length, etcNames: etcDrawings.slice(0, LIST_LIMIT), loose: looseDrawings.slice(0, LIST_LIMIT), looseTotal: looseDrawings.length,
                 looseMismatchTotal: folderMismatches.reduce((n, g) => n + g.count, 0),
                 looseByStatus: looseDrawings.reduce((m, d) => { m[d.status] = (m[d.status] || 0) + 1; return m; }, {}) },
-            geometry: { sectionLine: geo.sectionLine, sectorPosition: geo.sectorPosition, completeness: geo.completeness, drawingFit: { checked: fit.checked, ok: fit.ok, noSector: fit.noSector, noCenterline: fit.noCenterline, bad: fit.bad.slice(0, LIST_LIMIT), elsewhere: fit.elsewhere.slice(0, LIST_LIMIT) }, geometryResolvedDrawings: geomResolved },
+            geometry: { sectionLine: geo.sectionLine, sectorPosition: geo.sectorPosition, completeness: geo.completeness, drawingFit: { checked: fit.checked, ok: fit.ok, noSector: fit.noSector, noCenterline: fit.noCenterline, bad: fit.bad.slice(0, LIST_LIMIT), elsewhere: fit.elsewhere.slice(0, LIST_LIMIT), short: fit.short.slice(0, LIST_LIMIT) }, geometryResolvedDrawings: geomResolved },
             rankHints,
             // CSV용 전체 목록·조서용 원본 레코드(화면 JSON에는 싣지 않는다)
             _allDefects: defects,
