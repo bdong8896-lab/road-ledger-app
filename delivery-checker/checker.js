@@ -263,6 +263,38 @@ async function inspect(inputPath, onStep = () => {}) {
             const names = [...new Set(sectorUnlinked.map((r) => `${r.shpName} (노선 ${r.roadNo}, 구간 ${r.sectRaw})`))].slice(0, 5);
             warns.push(`500m 구간 SHP ${sectorUnlinked.length}건이 이번 납품의 어느 구간과도 연결되지 않습니다 — 서버에 이미 있는 구간이 아니면 등록되지 않고 도면 위치 맞춤 기준선이 없어집니다: ${names.join(', ')}`);
         }
+        // ---- 관리번호 앞 5자리(관리기관 코드) 일관성 ----
+        {
+            const codes = [...new Set(parsed.sectionRecords.map((sr) => String(sr.deliveryCode || '')).filter((c) => /^\d{15}$/.test(c)))];
+            if (codes.length > 1) {
+                const cnt = new Map();
+                codes.forEach((c) => cnt.set(c.slice(0, 5), (cnt.get(c.slice(0, 5)) || 0) + 1));
+                const main = [...cnt.entries()].sort((a, b) => b[1] - a[1])[0][0];
+                const odd = codes.filter((c) => c.slice(0, 5) !== main);
+                if (odd.length) warns.push(`관리번호 앞 5자리(관리기관 코드)가 나머지 구간(${main})과 다른 구간이 있습니다: ${odd.slice(0, 5).join(', ')} — 자리를 바꿔 쓴 오타일 수 있습니다(등록은 되지만 관리번호로 찾을 때 엇갈립니다)`);
+            }
+        }
+        // ---- 구간 전체 도면 점검 ----
+        // 납품 폴더(관리번호 폴더)마다 ETC 안에 구간 전체 도면(TOP, 지도 "용지도" 탭의 지적·용지 도면)이 있어야 한다 — 이미 등록된 2차 납품 구간은 모두 갖고 있다.
+        // 노선·구간 전체 평면도(CONT, SE{노선4}{구간2}…)는 납품에 한 구간이라도 있으면 모든 구간에 있어야 한다.
+        {
+            const sep = path.sep;
+            const etcResolved = etcDrawingPaths.map((f) => path.resolve(f));
+            const noTop = [];
+            for (const [root, secs] of rootGroups) {
+                const rr = path.resolve(root) + sep;
+                if (!etcResolved.some((f) => f.startsWith(rr))) secs.forEach((sr) => noTop.push(`${sr.row.road_no}-${String(sr.row.sect).padStart(3, '0')}${sr.row.road_name ? ' ' + sr.row.road_name : ''}`));
+            }
+            if (noTop.length) warns.push(`구간 전체 도면(ETC 폴더의 TOP 도면 — 지도의 '용지도' 탭에 보이는 전체 도면)이 없는 구간 ${noTop.length}개: ${noTop.slice(0, 6).join(', ')}${noTop.length > 6 ? ' 외' : ''}`);
+            const contKeys = new Set(looseDrawings.filter((d) => /^SE/i.test(d.name)).map((d) => `${Number(d.routeNo)}|${String(d.sect || '').slice(-2)}`));
+            if (contKeys.size) {
+                const noCont = [];
+                for (const sr of parsed.sectionRecords) {
+                    if (!contKeys.has(`${Number(sr.row.road_no)}|${String(sr.row.sect).padStart(3, '0').slice(-2)}`)) noCont.push(`${sr.row.road_no}-${String(sr.row.sect).padStart(3, '0')}${sr.row.road_name ? ' ' + sr.row.road_name : ''}`);
+                }
+                if (noCont.length) warns.push(`노선·구간 전체 평면도(CONT 폴더의 SE… 도면)가 없는 구간 ${noCont.length}개: ${noCont.slice(0, 6).join(', ')}${noCont.length > 6 ? ' 외' : ''}`);
+            }
+        }
         // ---- 위치·완전성 점검(lib/deliveryGeometryChecks.js) ----
         onStep('구간·도면 위치 확인');
         const sectionsForCheck = parsed.sectionRecords.map((sr) => ({

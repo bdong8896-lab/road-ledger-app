@@ -6426,6 +6426,7 @@ async function loadLedgerTree() {
                     route_no: route.route_no, route_name: route.route_name, sect: section.sect,
                     s_point: section.s_point, e_point: section.e_point, length_m: section.length_m,
                     bbox: section.bbox, // 구간 선형의 범위 — 누르는 즉시 지도를 옮기는 데 쓴다
+                    area: section.area || '', // 읍면 — "노선·구간·읍면 찾기"에서 읍면 이름으로 찾는 데 쓴다
                 };
                 if (section.rdid) sectionInfoByRdid.set(section.rdid, sectionInfo);
                 const leaf = buildTreeLeaf(leafLabel, sectionInfo);
@@ -6529,7 +6530,8 @@ function buildTreeLeaf(label, sectionInfo) {
     node.className = 'tree-node tree-leaf';
     const labelEl = document.createElement('div');
     labelEl.className = 'tree-node-label';
-    labelEl.innerHTML = `<i class="fa-solid fa-road" style="width:12px;font-size:0.75rem;"></i><span>${escapeHtml(label)}</span>`;
+    labelEl.innerHTML = `<i class="fa-solid fa-road" style="width:12px;font-size:0.75rem;"></i><span>${escapeHtml(label)}</span>${sectionInfo?.area ? `<span class="tree-leaf-area">${escapeHtml(sectionInfo.area)}</span>` : ''}`;
+    if (sectionInfo?.area) node.dataset.area = sectionInfo.area;
     node.appendChild(labelEl);
 
     if (rdid) {
@@ -7848,6 +7850,9 @@ function applyTreeFilter() {
     const container = document.getElementById('ledger-tree');
     if (!container) return;
     const q = ((document.getElementById('tree-filter-input') || {}).value || '').trim().toLowerCase();
+    // 읍면으로 찾기: "봉담읍"·"팔탄면"처럼 쓰면 끝의 읍/면/동을 떼고 구간의 읍면 이름(봉담, 팔탄)과 맞춰 본다
+    const qArea = q.replace(/(읍|면|동)$/, '');
+    const areaHit = (leaf) => qArea.length >= 2 && ((leaf.dataset.area || '').toLowerCase().includes(qArea));
     const onlyReg = treeOnlyRegistered();
     let anyVisible = false;
     container.querySelectorAll(':scope > .tree-node').forEach((grade) => {
@@ -7864,7 +7869,7 @@ function applyTreeFilter() {
                 const leaves = [...route.querySelectorAll('.tree-leaf')];
                 let leafMatch = 0;
                 leaves.forEach((leaf) => {
-                    const hit = gradeMatch || routeLabel.includes(q) || (leaf.textContent || '').toLowerCase().includes(q);
+                    const hit = gradeMatch || routeLabel.includes(q) || (leaf.textContent || '').toLowerCase().includes(q) || areaHit(leaf);
                     leaf.classList.toggle('tree-filtered-out', !hit);
                     if (hit) leafMatch++;
                 });

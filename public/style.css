@@ -870,6 +870,9 @@ body.admin-mode #sidebar { box-shadow: inset 0 0 0 1px var(--edit-mode); }
 .tree-children { margin-left: 18px; display: none; }
 .tree-node.open > .tree-children { display: block; }
 .tree-leaf > .tree-node-label { color: var(--text-secondary); }
+/* 구간 오른쪽의 읍면 이름(노선·구간·읍면 찾기에서 읍면으로 찾을 때 어느 읍면인지 보이게) */
+.tree-leaf-area { margin-left: auto; font-size: 0.75rem; color: var(--text-muted); }
+.tree-leaf > .tree-node-label:hover .tree-leaf-area, .tree-leaf.selected > .tree-node-label .tree-leaf-area { color: inherit; opacity: 0.85; }
 .tree-leaf > .tree-node-label:hover { background: var(--accent-dark); color: #fff; }
 .tree-leaf.selected > .tree-node-label { background: var(--accent); color: #fff; }
 #ledger-tree .tree-empty { color: var(--text-muted); text-align: center; margin-top: 30px; font-size: 0.85rem; }

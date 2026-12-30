@@ -797,11 +797,17 @@ function geomBbox(geom) {
     return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
 }
 
+// 비고("봉담0101", "양감0206_NO1" 등)에서 읍면 이름을 뽑는다. 이 형식이 아니면 빈 값.
+function areaOfRemarks(remarks) {
+    const m = /^\s*([가-힣]{2,6}?)(?:읍|면|동)?\d{3,4}/.exec(String(remarks || ''));
+    return m ? m[1] : '';
+}
+
 router.get('/tree', async (req, res) => {
     const userSigungu = req.session.user.sigunguCode;
     const { rows } = await pool.query(
         `SELECT rdid, road_rank_code, road_rank_name, route_no, route_name, sect,
-                s_point, e_point, length_m, sigungu_code, geom
+                s_point, e_point, length_m, sigungu_code, geom, remarks
          FROM road_sections
          ORDER BY road_rank_code, route_no NULLS LAST, sect NULLS LAST`
     );
@@ -820,6 +826,8 @@ router.get('/tree', async (req, res) => {
         routeMap.get(routeKey).sections.push({
             rdid: row.rdid, sect: row.sect, s_point: row.s_point, e_point: row.e_point, length_m: row.length_m,
             bbox: geomBbox(row.geom),
+            area: areaOfRemarks(row.remarks), // 읍면 — 납품할 때 비고에 "{읍면}{노선번호}"(예: 봉담0101)로 적혀 온다
+
         });
     }
 
