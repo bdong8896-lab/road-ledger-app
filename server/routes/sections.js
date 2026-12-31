@@ -22,6 +22,7 @@ const { facilityFilesDir, deletedFacilityDir } = require('../lib/uploadPaths');
 const { getThumbPath, IMAGE_RE } = require('../lib/thumbnail');
 const { decodeCode } = require('../lib/govCodebook');
 const { geomLengthM, pointAtDistance } = require('../lib/routeGeom');
+const sectionsCache = require('../lib/sectionsCache');
 
 const router = express.Router();
 
@@ -186,7 +187,8 @@ function facilityTableColumns() {
         const pending = pool.query(
             `SELECT table_name, column_name FROM information_schema.columns
              WHERE table_schema = 'public' AND table_name = ANY($1) AND column_name = ANY($2)`,
-            [Object.values(FACILITY_TABLE_MAP), ['road_rank', 'road_no', 'sect', 'sect_st', 'sigungu_code']]
+            // geom·rdid·명칭 컬럼은 시설물 선형을 한 번에 읽는 facility-geoms가 쓴다
+            [Object.values(FACILITY_TABLE_MAP), ['road_rank', 'road_no', 'sect', 'sect_st', 'sigungu_code', 'geom', 'rdid', ...new Set(Object.values(FACILITY_NAME_FIELD))]]
         ).then(({ rows }) => {
             const byTable = new Map();
             for (const row of rows) {
@@ -365,6 +367,39 @@ router.get('/facility-geoms', async (req, res) => {
         : 'road_rank = $1 AND road_no = $2 AND geom IS NOT NULL';
     const params = sect ? [roadRankCode, routeNo, sect] : [roadRankCode, routeNo];
     where = withJurisdiction(req.session.user, where, params);
+
+    // 한 번의 조회로 35종을 다 읽는다. 예전엔 종류마다 따로(35번) 조회해서 DB 연결(10개)에 줄을 섰고, 한 명이 노선을 누르는 사이
+    // 다른 사용자의 요청이 같은 줄에서 기다렸다. 묶은 조회를 못 쓰는 상황이면 아래의 예전 방식으로 읽는다(결과는 같다).
+    const scoped = params.length > (sect ? 3 : 2);
+    const tables = await facilityTablesWith(['road_rank', 'road_no', 'sect', 'geom', 'rdid'].concat(scoped ? ['sigungu_code'] : []));
+    if (tables) {
+        try {
+            const byTable = await facilityTableColumns();
+            const grouped = new Map(tables.map((t) => [t, []]));
+            if (tables.length) {
+                const sql = tables.map((t) => {
+                    const nameField = FACILITY_NAME_FIELD[t];
+                    const nameCol = nameField && byTable.get(t).has(nameField) ? `${nameField}::text` : 'NULL::text';
+                    return `SELECT '${t}' AS tbl, rdid::text AS rdid, geom, ${nameCol} AS facility_name FROM ${t} WHERE ${where}`;
+                }).join(' UNION ALL ');
+                const { rows } = await pool.query(sql, params);
+                for (const r of rows) grouped.get(r.tbl).push(r);
+            }
+            const items = [];
+            for (const [label, table] of Object.entries(FACILITY_TABLE_MAP)) { // 예전과 같은 종류 순서로 내보낸다
+                const decode = FACILITY_NAME_DECODE[table];
+                for (const r of grouped.get(table) || []) {
+                    items.push({
+                        label, table, rdid: r.rdid, geom: r.geom,
+                        name: r.facility_name ? (decode ? decode(r.facility_name) : r.facility_name) : null,
+                    });
+                }
+            }
+            return res.json({ items });
+        } catch (e) {
+            console.warn('[facility-geoms] 묶음 조회 실패 — 종류별 조회로 대신합니다:', e.message);
+        }
+    }
 
     const perTable = await Promise.all(
         Object.entries(FACILITY_TABLE_MAP).map(async ([label, table]) => {
@@ -720,6 +755,8 @@ router.get('/km-position', async (req, res) => {
     const params = [`%${q}%`, digits];
     let sectSql = '';
     if (sect) { params.push(sect); sectSql = ` AND sect = $${params.length}`; }
+    // 관할이 있는 계정은 자기 관할(+시군구 미지정) 구간 안에서 40건을 고른다(걸러내기를 뒤에 하면 남의 구간이 자리를 차지한다).
+    if (userSigungu) { params.push(userSigungu); sectSql += ` AND (sigungu_code = $${params.length} OR sigungu_code IS NULL)`; }
     const { rows } = await pool.query(
         `SELECT rdid, road_rank_name, route_no, route_name, sect, length_m, geom, sigungu_code
            FROM road_sections
@@ -755,16 +792,19 @@ router.get('/search', async (req, res) => {
     const size = Math.min(50, Math.max(1, parseInt(req.query.size, 10) || 20));
     if (!q) return res.json({ total: 0, totalPages: 1, items: [] });
 
-    const userSigungu = req.session.user.sigunguCode;
+    // 관할이 있는 계정은 자기 관할(+시군구 미지정) 구간만 DB에서 찾는다.
+    const params = [`%${q}%`];
+    let scopeSql = '';
+    if (req.session.user.sigunguCode) { params.push(req.session.user.sigunguCode); scopeSql = ' AND (sigungu_code = $2 OR sigungu_code IS NULL)'; }
     const { rows } = await pool.query(
         `SELECT rdid, road_rank_code, road_rank_name, route_no, route_name, sect,
                 s_point, e_point, length_m, sigungu_code
          FROM road_sections
-         WHERE route_name ILIKE $1
+         WHERE route_name ILIKE $1${scopeSql}
          ORDER BY road_rank_code, route_no NULLS LAST, sect NULLS LAST`,
-        [`%${q}%`]
+        params
     );
-    const visible = rows.filter((r) => !outsideJurisdiction(userSigungu, r.sigungu_code));
+    const visible = rows;
     const total = visible.length;
     const totalPages = Math.max(1, Math.ceil(total / size));
     const items = visible.slice((page - 1) * size, page * size);
@@ -803,18 +843,27 @@ function areaOfRemarks(remarks) {
     return m ? m[1] : '';
 }
 
+// 노선 트리 — 구간의 선형(좌표)을 전부 읽어 범위만 구하는 무거운 작업이라, 만든 결과를 관할(시군구)별로 기억해 둔다(lib/sectionsCache.js).
 router.get('/tree', async (req, res) => {
-    const userSigungu = req.session.user.sigunguCode;
+    const scope = req.session.user.sigunguCode || '';
+    const entry = await sectionsCache.getCached(`tree|${scope}`, () => buildSectionsTree(scope));
+    sectionsCache.send(req, res, entry);
+});
+
+async function buildSectionsTree(scope) {
+    // 관할이 있는 계정은 자기 관할(+시군구 미지정) 구간만 DB에서 읽는다 — 예전엔 전체를 읽은 뒤 서버에서 걸러 냈다.
+    const params = [];
+    let where = '';
+    if (scope) { params.push(scope); where = 'WHERE (sigungu_code = $1 OR sigungu_code IS NULL)'; }
     const { rows } = await pool.query(
         `SELECT rdid, road_rank_code, road_rank_name, route_no, route_name, sect,
                 s_point, e_point, length_m, sigungu_code, geom, remarks
-         FROM road_sections
-         ORDER BY road_rank_code, route_no NULLS LAST, sect NULLS LAST`
+         FROM road_sections ${where}
+         ORDER BY road_rank_code, route_no NULLS LAST, sect NULLS LAST`, params
     );
-    const visible = rows.filter((r) => !outsideJurisdiction(userSigungu, r.sigungu_code));
 
     const gradeMap = new Map();
-    for (const row of visible) {
+    for (const row of rows) {
         if (!gradeMap.has(row.road_rank_name)) gradeMap.set(row.road_rank_name, new Map());
         const routeMap = gradeMap.get(row.road_rank_name);
         // 같은 노선번호라도 노선명이 다르면 다른 노선으로 묶는다 — 읍면마다 같은 번호의 도로가 있는 농어촌도로(구간번호 앞 자리 001/101로 구분)에서
@@ -835,31 +884,39 @@ router.get('/tree', async (req, res) => {
         road_grade,
         routes: [...routeMap.values()],
     }));
-    res.json({ tree });
-});
+    return { tree };
+}
 
 // 등록된 전체 구간의 지오메트리 — 좌측 툴바 "전체보기" 버튼이 지도를 등록된
 // 노선 전체 범위로 한 번에 맞추는 데 쓴다. '/:rdid'보다 먼저 등록해야 한다.
 // ?grade=군도 처럼 도로 종류(road_rank_name)를 주면 그 종류의 구간만 돌려준다(트리의 도로 종류 제목을 눌렀을 때).
 router.get('/all-geoms', async (req, res) => {
-    const userSigungu = req.session.user.sigunguCode;
+    const scope = req.session.user.sigunguCode || '';
     const grade = typeof req.query.grade === 'string' ? req.query.grade.trim() : '';
+    // 노선 트리와 같은 이유로 관할별·도로종류별로 기억해 둔다(lib/sectionsCache.js).
+    const entry = await sectionsCache.getCached(`all|${scope}|${grade}`, () => buildAllGeoms(scope, grade));
+    sectionsCache.send(req, res, entry);
+});
+
+async function buildAllGeoms(scope, grade) {
     // 지도 주제도(도로종류·준공연도·연장·폭원 기준 색칠)가 쓰도록 구간 속성도 같이 보낸다.
     const cols = `rdid, geom, sigungu_code, road_rank_code, road_rank_name, route_no, route_name, sect, length_m, width_m, lane_count, pavement_type,
         to_char(completion_date, 'YYYY-MM-DD') AS completion_date`;
-    const { rows } = grade
-        ? await pool.query(`SELECT ${cols} FROM road_sections WHERE geom IS NOT NULL AND road_rank_name = $1`, [grade])
-        : await pool.query(`SELECT ${cols} FROM road_sections WHERE geom IS NOT NULL`);
-    const visible = rows.filter((r) => !outsideJurisdiction(userSigungu, r.sigungu_code));
-    res.json({
-        items: visible.map((r) => ({
+    // 관할 걸러내기도 DB에서 한다(관할이 있는 계정은 자기 관할 + 시군구 미지정 구간만).
+    const params = [];
+    const conds = ['geom IS NOT NULL'];
+    if (grade) { params.push(grade); conds.push(`road_rank_name = $${params.length}`); }
+    if (scope) { params.push(scope); conds.push(`(sigungu_code = $${params.length} OR sigungu_code IS NULL)`); }
+    const { rows } = await pool.query(`SELECT ${cols} FROM road_sections WHERE ${conds.join(' AND ')}`, params);
+    return {
+        items: rows.map((r) => ({
             rdid: r.rdid, geom: r.geom, sigungu_code: r.sigungu_code, road_rank_code: r.road_rank_code, road_rank_name: r.road_rank_name,
             route_no: r.route_no, route_name: r.route_name, sect: r.sect,
             length_m: r.length_m == null ? null : Number(r.length_m), width_m: r.width_m == null ? null : Number(r.width_m),
             lane_count: r.lane_count, pavement_type: r.pavement_type, completion_date: r.completion_date,
         })),
-    });
-});
+    };
+}
 
 // ---- 점검·보수 현황(구간 단위) ----
 // facility_maintenance(시설물 점검·보수 기록)를 시설물이 속한 구간(도로종류코드+노선번호+구간번호, 시군구)별로 모아

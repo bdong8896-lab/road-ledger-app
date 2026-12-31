@@ -31,7 +31,7 @@ const router = express.Router();
 // 트레이드오프: 남이 일부러 관리자 아이디를 계속 틀려 잠글 수도 있지만 LOCK_MINUTES
 // 뒤에 풀리고 login_fail 이력에 IP가 남는다 — 무한 잠금보다 안전하다고 판단.
 const MAX_LOGIN_FAILS = 5;
-const LOCK_MINUTES = 10;
+const LOCK_MINUTES = 5;
 const FAIL_WINDOW_MS = 15 * 60 * 1000; // 마지막 실패 후 이 시간이 지나면 횟수 초기화
 const MAX_TRACKED_USERNAMES = 5000;    // 존재하지 않는 아이디를 무한히 보내 메모리를 채우는 것 방지
 const loginFailures = new Map();       // key(소문자 아이디) -> { count, lockedUntil, lastAt }

@@ -31,6 +31,17 @@ function loadVendorScript(file, globalName) {
     return pending;
 }
 
+// turf(도형 계산 라이브러리, 약 600KB)는 필지 면적·용도지역 겹침·500m 구간 자르기·구간 주변 업무 이력에만 쓰는데,
+// 예전엔 첫 화면(<head>)에서 항상 읽어 화면이 그리기 시작하기 전에 받고 해석할 때까지 기다렸다.
+// 이제 로그인한 뒤 잠시 있다가 미리 받아 두고(enterApp), 그 전에 쓰게 되면 쓰는 곳에서 기다린다.
+// 받기에 실패하면 30초 동안은 다시 시도하지 않는다 — 마우스를 움직일 때마다 실패한 요청이 반복되지 않게.
+let turfLoadFailedAt = 0;
+function ensureTurf() {
+    if (typeof turf !== 'undefined') return Promise.resolve();
+    if (turfLoadFailedAt && Date.now() - turfLoadFailedAt < 30000) return Promise.reject(new Error('turf를 불러오지 못했습니다.'));
+    return loadVendorScript('turf.min.js', 'turf').catch((e) => { turfLoadFailedAt = Date.now(); throw e; });
+}
+
 // ---------- VWorld 프록시 헬퍼 (모든 VWorld 요청은 우리 서버를 거친다) ----------
 function vworldProxyUrl(targetUrl) {
     return '/api/vworld?url=' + encodeURIComponent(targetUrl);
@@ -150,6 +161,7 @@ async function enterApp() {
     document.getElementById('app').style.display = 'flex';
     loadMapFooter();
     await initApp();
+    setTimeout(() => ensureTurf().catch(() => {}), 2000); // 도형 계산 라이브러리는 화면이 자리 잡은 뒤에 미리 받아 둔다(처음엔 쓰이지 않는다)
 }
 
 // ---------- 화면 테마(어둡게/밝게) ----------
@@ -1427,6 +1439,7 @@ function hideSectionSummary() {
 // 구간 선 주변(30m)에 걸치는 업무 이력(사용자도로관리). 목록을 아직 못 받았으면 null.
 function issuesNearSection(geom) {
     if (!geom || !issueTreeCache) return null;
+    if (typeof turf === 'undefined') { ensureTurf().catch(() => {}); return null; } // 아직 못 받았다 — "목록을 못 받음"과 같이 처리된다
     try {
         const buffer = turf.buffer({ type: 'Feature', geometry: geom, properties: {} }, 0.03, { units: 'kilometers' });
         const out = [];
@@ -1608,7 +1621,7 @@ async function identifyParcel(lon, lat, mapCoordinate) {
     currentPopupParcel = { pnu: props.pnu, addr: props.addr, jibun: props.jibun, geojson: parcelGeoJSON, lonLat: [lon, lat] };
 
     let area = null;
-    try { area = turf.area(parcelGeoJSON); } catch (e) { /* 계산 실패 시 면적 미표시 */ }
+    try { await ensureTurf(); area = turf.area(parcelGeoJSON); } catch (e) { /* 계산 실패 시 면적 미표시 */ }
     showClickPopup(popupCoordinate, area, props.addr || props.jibun || '주소 정보 없음');
     return true;
 }
@@ -1759,6 +1772,8 @@ function routeSectorsForHover() {
     const geom = feat && feat.getGeometry();
     if (!geom || geom.getType() !== 'LineString') return [];
     if (derivedSectorsCache.rdid === rdid && derivedSectorsCache.line === geom) return derivedSectorsCache.sectors;
+    // turf를 아직 못 받았으면 자르지 않고(빈 결과를 기억해 두면 받은 뒤에도 안 잘린다) 받기만 시작해 둔다 — 마우스가 다시 움직일 때 잘린다.
+    if (typeof turf === 'undefined') { ensureTurf().catch(() => {}); return []; }
     const sectors = [];
     try {
         const line = { type: 'LineString', coordinates: geom.getCoordinates().map((c) => ol.proj.toLonLat(c)) };
@@ -2311,6 +2326,10 @@ async function runZoningAnalysis() {
     const resultEl = document.getElementById('zoning-analysis-result');
     resultEl.style.display = 'block';
     resultEl.innerHTML = '<div class="za-empty">분석 중...</div>';
+    try { await ensureTurf(); } catch (e) {
+        resultEl.innerHTML = '<div class="za-empty">분석에 필요한 도구를 불러오지 못했습니다. 잠시 뒤 다시 시도하세요.</div>';
+        return;
+    }
 
     const parcelFeature = currentPopupParcel.geojson;
     const responses = await Promise.all(config.layers.map((layer) => fetchZoneFeatures(layer, parcelFeature)));

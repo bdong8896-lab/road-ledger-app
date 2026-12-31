@@ -6,7 +6,7 @@ const multer = require('multer');
 const pool = require('../db');
 const config = require('../config');
 const { sendInlineSafely } = require('../lib/safeInline');
-const { requireAuth } = require('../middleware/requireAuth');
+const { requireAuth, requireAdmin } = require('../middleware/requireAuth');
 
 const router = express.Router();
 const PNU_RE = /^[0-9]{19}$/;
@@ -59,7 +59,9 @@ router.get('/:pnu/files', async (req, res) => {
     res.json({ files: rows });
 });
 
-router.post('/:pnu/files', upload.single('file'), async (req, res) => {
+// 올리기·지우기는 관리자 전용 — requireAdmin을 upload보다 앞에 둬서 권한이 없으면 파일을 디스크에 쓰기 전에 거절한다.
+// (필지 단위 자료는 노선·구간 단위로 대체돼 화면에서 올리지 않는다. 조회·내려받기·미리보기는 그대로.)
+router.post('/:pnu/files', requireAdmin, upload.single('file'), async (req, res) => {
     const { pnu } = req.params;
     if (!PNU_RE.test(pnu)) return res.status(400).json({ error: '잘못된 PNU 형식입니다.' });
     if (outsideJurisdiction(req, pnu)) return res.status(403).json({ error: '관할 시군구 밖의 필지입니다.' });
@@ -104,7 +106,7 @@ router.get('/:pnu/files/:fileId', async (req, res) => {
     }
 });
 
-router.delete('/:pnu/files/:fileId', async (req, res) => {
+router.delete('/:pnu/files/:fileId', requireAdmin, async (req, res) => {
     const { pnu, fileId } = req.params;
     if (outsideJurisdiction(req, pnu)) return res.status(404).json({ error: '파일을 찾을 수 없습니다.' });
     const { rows } = await pool.query(

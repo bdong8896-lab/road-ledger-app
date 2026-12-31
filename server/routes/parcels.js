@@ -1,6 +1,6 @@
 const express = require('express');
 const pool = require('../db');
-const { requireAuth } = require('../middleware/requireAuth');
+const { requireAuth, requireAdmin } = require('../middleware/requireAuth');
 
 const router = express.Router();
 
@@ -85,7 +85,9 @@ router.get('/:pnu', async (req, res) => {
     res.json({ record: rows[0] });
 });
 
-router.put('/:pnu', async (req, res) => {
+// 필지 단위 입력은 구간(road_sections) 단위로 대체돼 화면에서 더 쓰지 않는다 — 남아 있는 쓰기 API를 일반 계정이
+// 직접 호출하지 못하게 관리자 전용으로 막는다(읽기·지적도 색상용 조회는 그대로).
+router.put('/:pnu', requireAdmin, async (req, res) => {
     const { pnu } = req.params;
     if (!PNU_RE.test(pnu)) return res.status(400).json({ error: '잘못된 PNU 형식입니다.' });
     const sigunguCode = req.session.user.sigunguCode;

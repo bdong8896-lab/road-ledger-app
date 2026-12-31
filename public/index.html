@@ -12,9 +12,9 @@
 <script src="vendor/proj4.js"></script>
 <script src="./kakao_sdk.js"></script>
 <script src="vendor/dxf-parser.js"></script>
-<script src="vendor/turf.min.js"></script>
 <!-- hls.min.js(CCTV 재생)·three.min.js(360도 영상)·xlsx.full.min.js(조서 미리보기)는 여기서 읽지 않고
-     그 기능을 처음 열 때 받아온다(script.js loadVendorScript) — 합쳐 2MB라 첫 화면이 그만큼 가벼워진다. -->
+     그 기능을 처음 열 때 받아온다(script.js loadVendorScript) — 합쳐 2MB라 첫 화면이 그만큼 가벼워진다.
+     turf.min.js(필지 면적·용도지역·500m 구간 자르기)도 같다 — 로그인 뒤 잠시 있다가 미리 받아 둔다(script.js ensureTurf). -->
 </head>
 <body>
 
